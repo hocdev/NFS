@@ -407,6 +407,55 @@ fn report_profile(ui: &MainWindow, message: &str) {
     ui.set_status_bar_text(message.into());
 }
 
+fn apply_profile_inputs(
+    ui: &MainWindow,
+    saved: &Profile,
+    staged_debs: &mut Vec<PathBuf>,
+    signing_key: &mut Option<PathBuf>,
+    branding_dir: &mut Option<PathBuf>,
+) {
+    staged_debs.clone_from(&saved.debs);
+    update_added_packages(ui, staged_debs);
+    ui.set_language_deb_count(saved.language_debs.len() as i32);
+    ui.set_language_deb_paths(
+        saved
+            .language_debs
+            .iter()
+            .map(|path| path.to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("\n")
+            .into(),
+    );
+    signing_key.clone_from(&saved.signing_key);
+    ui.set_has_signing_key(signing_key.is_some());
+    ui.set_signing_key_text(
+        signing_key.as_deref().map_or_else(
+            || "Không ký lại (giữ chữ ký gốc)".into(),
+            |path| {
+                path.file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .as_ref()
+                    .into()
+            },
+        ),
+    );
+    branding_dir.clone_from(&saved.branding_dir);
+    ui.set_has_branding_dir(branding_dir.is_some());
+    ui.set_branding_dir_text(
+        branding_dir.as_deref().map_or_else(
+            || "Không dùng (giữ ảnh gốc)".into(),
+            |path| {
+                path.file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .as_ref()
+                    .into()
+            },
+        ),
+    );
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
 
@@ -562,6 +611,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let selected_removals = selected_removals.clone();
         let selected_languages = selected_languages.clone();
         let replaced_folders = replaced_folders.clone();
+        let staged_debs = staged_debs.clone();
+        let signing_key = signing_key.clone();
+        let branding_dir = branding_dir.clone();
         let sort_column = sort_column.clone();
         let sort_ascending = sort_ascending.clone();
         move |file_path: PathBuf, profile: Option<Profile>| {
@@ -571,6 +623,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let selected_removals = selected_removals.clone();
             let selected_languages = selected_languages.clone();
             let replaced_folders = replaced_folders.clone();
+            let staged_debs = staged_debs.clone();
+            let signing_key = signing_key.clone();
+            let branding_dir = branding_dir.clone();
             let sort_column = sort_column.clone();
             let sort_ascending = sort_ascending.clone();
 
@@ -605,7 +660,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         let mut removals = BTreeSet::new();
                         let mut replacements = BTreeMap::new();
                         let mut languages = BTreeSet::new();
+                        let mut missing = Vec::new();
                         if let Some(saved) = &profile {
+                            missing.extend(
+                                saved.debs.iter()
+                                    .chain(&saved.language_debs)
+                                    .chain(&saved.signing_key)
+                                    .filter(|path| !path.is_file())
+                                    .chain(
+                                        saved.replacements.iter().map(|item| &item.folder)
+                                            .chain(&saved.branding_dir)
+                                            .filter(|path| !path.is_dir()),
+                                    )
+                                    .map(|path| path.display().to_string()),
+                            );
                             for package in &saved.removals {
                                 if img
                                     .packages
@@ -680,6 +748,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                         .as_ref()
                                         .is_none_or(|saved| saved.remove_updatepool_office),
                                 );
+                                if let Some(saved) = &profile {
+                                    apply_profile_inputs(
+                                        &ui,
+                                        saved,
+                                        &mut staged_debs.lock().unwrap(),
+                                        &mut signing_key.lock().unwrap(),
+                                        &mut branding_dir.lock().unwrap(),
+                                    );
+                                }
                                 if let Some(locale) = profile
                                     .as_ref()
                                     .and_then(|saved| saved.default_locale.as_ref())
@@ -712,7 +789,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                             skipped.join("\n")
                                         ),
                                     );
-                                    ui.set_status_bar_text("Đã nạp cấu hình XML. Xem nhật ký để biết các mục bị bỏ qua.".into());
                                 } else if profile.is_some() {
                                     report_profile(
                                         &ui,
@@ -721,6 +797,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 } else {
                                     ui.set_status_bar_text(
                                         "Đã nạp ảnh ISO hoàn tất. Sẵn sàng tùy biến.".into(),
+                                    );
+                                }
+                                if !missing.is_empty() {
+                                    report_profile(&ui, &format!(
+                                        "Không tìm thấy đường dẫn trong cấu hình XML:\n{}",
+                                        missing.join("\n")
+                                    ));
+                                }
+                                if !skipped.is_empty() || !missing.is_empty() {
+                                    ui.set_status_bar_text(
+                                        "Đã nạp XML. Xem nhật ký để kiểm tra các mục cần xử lý.".into(),
                                     );
                                 }
                             }
@@ -753,67 +840,40 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
 
+    {
+        let open_iso = open_iso.clone();
+        let ui_weak = ui_handle.clone();
+        main_window.on_import_profile_clicked(move || {
+            let Some(ui) = ui_weak.upgrade() else {
+                return;
+            };
+            if ui.get_is_loading_iso() || ui.get_is_building() {
+                return;
+            }
+            let Some(path) = dialog::FileDialog::new()
+                .set_title("Nhập cấu hình XML")
+                .add_filter("Cấu hình XML", &["xml"])
+                .pick_file()
+            else {
+                return;
+            };
+            let error = match Profile::load(&path) {
+                Ok(Some(saved)) => {
+                    report_profile(&ui, &format!("Đang nhập cấu hình XML: {}", path.display()));
+                    open_iso(saved.iso.clone(), Some(saved));
+                    return;
+                }
+                Ok(None) => "Không tìm thấy tệp.".to_string(),
+                Err(err) => err.to_string(),
+            };
+            let message = format!("Không nhập được cấu hình XML {}: {error}", path.display());
+            report_profile(&ui, &message);
+            dialog::alert_error("Lỗi nhập XML", &message);
+        });
+    }
+
     match Profile::load(&profile_path) {
-        Ok(Some(saved)) => {
-            update_added_packages(&main_window, &saved.debs);
-            *staged_debs.lock().unwrap() = saved.debs.clone();
-            main_window.set_language_deb_count(saved.language_debs.len() as i32);
-            main_window.set_language_deb_paths(
-                saved
-                    .language_debs
-                    .iter()
-                    .map(|path| path.to_string_lossy())
-                    .collect::<Vec<_>>()
-                    .join("\n")
-                    .into(),
-            );
-            if let Some(path) = &saved.signing_key {
-                main_window.set_has_signing_key(true);
-                main_window.set_signing_key_text(
-                    path.file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .as_ref()
-                        .into(),
-                );
-            }
-            if let Some(path) = &saved.branding_dir {
-                main_window.set_has_branding_dir(true);
-                main_window.set_branding_dir_text(
-                    path.file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .as_ref()
-                        .into(),
-                );
-            }
-            *signing_key.lock().unwrap() = saved.signing_key.clone();
-            *branding_dir.lock().unwrap() = saved.branding_dir.clone();
-            for path in saved
-                .debs
-                .iter()
-                .chain(&saved.language_debs)
-                .chain(&saved.signing_key)
-                .filter(|path| !path.is_file())
-                .chain(
-                    saved
-                        .replacements
-                        .iter()
-                        .map(|item| &item.folder)
-                        .chain(&saved.branding_dir)
-                        .filter(|path| !path.is_dir()),
-                )
-            {
-                report_profile(
-                    &main_window,
-                    &format!(
-                        "Không tìm thấy đường dẫn trong cấu hình XML: {}",
-                        path.display()
-                    ),
-                );
-            }
-            open_iso(saved.iso.clone(), Some(saved));
-        }
+        Ok(Some(saved)) => open_iso(saved.iso.clone(), Some(saved)),
         Ok(None) => {}
         Err(err) => report_profile(
             &main_window,

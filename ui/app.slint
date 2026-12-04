@@ -317,6 +317,7 @@ export component MainWindow inherits Window {
     callback extract_iso_clicked();
     callback build_iso_clicked();
     callback save_profile_clicked();
+    callback import_profile_clicked();
     callback add_deb_clicked();
     callback remove_deb_clicked(int);
     callback clear_debs_clicked();
@@ -712,11 +713,21 @@ export component MainWindow inherits Window {
                     // Spacer
                     Rectangle {}
 
-                    Button {
-                        text: "Lưu cấu hình XML";
+                    HorizontalLayout {
+                        spacing: 8px;
                         height: 36px;
-                        enabled: root.iso_loaded && !root.is_loading_iso && !root.is_building;
-                        clicked => { root.save_profile_clicked(); }
+                        Button {
+                            text: "Lưu XML";
+                            horizontal-stretch: 1;
+                            enabled: root.iso_loaded && !root.is_loading_iso && !root.is_building;
+                            clicked => { root.save_profile_clicked(); }
+                        }
+                        Button {
+                            text: "Nhập XML";
+                            horizontal-stretch: 1;
+                            enabled: !root.is_loading_iso && !root.is_building;
+                            clicked => { root.import_profile_clicked(); }
+                        }
                     }
 
                     // Primary Bottom Build Action Button
