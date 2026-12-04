@@ -9,6 +9,10 @@
   <remove>gnome-sudoku</remove>
   <remove>iagno</remove>
   <remove>nfs-ai</remove>
+  <remove>nkf</remove>
+  <remove>re</remove>
+  <remove>selinux-policy-doc</remove>
+  <remove>swath</remove>
   <add-locale>vi_VN.UTF-8</add-locale>
   <default-locale>en_US.UTF-8</default-locale>
   <clean-flatpak>false</clean-flatpak>
