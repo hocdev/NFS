@@ -272,6 +272,7 @@ export component MainWindow inherits Window {
     in-out property <int> package_tab: 1;  // 1: 3rd-party, 2: System
 
     in-out property <bool> iso_loaded: false;
+    in-out property <bool> is_loading_iso: false;
     in-out property <string> iso_path_text: "Chưa chọn tệp ISO nào";
     in-out property <string> iso_release_text: "Chưa nạp hệ thống";
     in-out property <string> iso_distro_badge: "Linux";
@@ -315,6 +316,7 @@ export component MainWindow inherits Window {
     callback open_iso_clicked();
     callback extract_iso_clicked();
     callback build_iso_clicked();
+    callback save_profile_clicked();
     callback add_deb_clicked();
     callback remove_deb_clicked(int);
     callback clear_debs_clicked();
@@ -496,6 +498,7 @@ export component MainWindow inherits Window {
                                     background: btn_open_touch.has-hover ? #3b82f6 : #2563eb;
                                     animate background { duration: 150ms; easing: ease-out; }
                                     btn_open_touch := TouchArea {
+                                        enabled: !root.is_loading_iso && !root.is_building;
                                         mouse-cursor: pointer;
                                         clicked => { root.open_iso_clicked(); }
                                     }
@@ -680,6 +683,13 @@ export component MainWindow inherits Window {
                     // Spacer
                     Rectangle {}
 
+                    Button {
+                        text: "Lưu cấu hình XML";
+                        height: 36px;
+                        enabled: root.iso_loaded && !root.is_loading_iso && !root.is_building;
+                        clicked => { root.save_profile_clicked(); }
+                    }
+
                     // Primary Bottom Build Action Button
                     Rectangle {
                         height: 48px;
@@ -687,8 +697,8 @@ export component MainWindow inherits Window {
                         background: root.iso_loaded ? (b_touch.has-hover ? #1d4ed8 : #2563eb) : #475569;
                         animate background { duration: 150ms; easing: ease-out; }
                         b_touch := TouchArea {
-                            enabled: root.iso_loaded && !root.is_building;
-                            mouse-cursor: (root.iso_loaded && !root.is_building) ? pointer : default;
+                            enabled: root.iso_loaded && !root.is_loading_iso && !root.is_building;
+                            mouse-cursor: self.enabled ? pointer : default;
                             clicked => {
                                 root.current_view = 2;
                                 root.build_iso_clicked();
@@ -1765,7 +1775,7 @@ export component MainWindow inherits Window {
 
                                     Button {
                                         text: root.is_building ? "Đang xử lý..." : "BẮT ĐẦU TẠO ISO";
-                                        enabled: root.iso_loaded && !root.is_building;
+                                        enabled: root.iso_loaded && !root.is_loading_iso && !root.is_building;
                                         clicked => { root.build_iso_clicked(); }
                                     }
                                 }

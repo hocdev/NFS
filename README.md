@@ -54,6 +54,12 @@ Dữ liệu LC_* đã biên dịch, bản dịch có sẵn và LANG/LANGUAGE đ�
 
 `build.rs` ở gốc biên dịch bằng Rust chuẩn: sinh registry ngôn ngữ và chuyển icon ICO + manifest thành tài nguyên COFF, nhúng thẳng vào PE khi link, không cần winres/windres hay thư mục `build-support`.
 
+## Lưu các lựa chọn vào XML
+
+Sau khi chọn các mục cần gỡ, thêm hoặc sửa, bấm **Lưu cấu hình XML** ở thanh bên. ISOLite ghi tệp `.isolite-profile.xml` cạnh tệp chương trình. Lần mở tiếp theo, ISOLite tự mở ISO nguồn và khôi phục các lựa chọn đã lưu. Bấm nút lại sau khi thay đổi cấu hình.
+
+Tệp lưu danh sách gói cần gỡ, đường dẫn gói DEB và thư mục thay thế, ngôn ngữ, tên bản phát hành, các tùy chọn dọn dẹp, thư mục branding và đường dẫn khóa ký nếu đã chọn. Các tệp nguồn vẫn cần nằm ở đường dẫn đã lưu. Nếu có mục bị thiếu hoặc ISO không hỗ trợ mục đã lưu, xem nhật ký trong ứng dụng. Việc tạo ISO mới vẫn bắt đầu từ nút **Tạo ISO**.
+
 ## Thêm gói Debian
 
 Gói được chọn ở mục thêm gói hoặc qua `--deb` được giải nén vào root SquashFS ngay khi build. ISOLite ghi quyền Linux, UID/GID, thời gian sửa, symlink, danh sách tệp của gói và trạng thái đã cài trong cơ sở dữ liệu dpkg. Không cần chạy trình cài gói khi khởi động.

@@ -7,8 +7,11 @@ description = "ISO customization in Rust std with Slint UI"
 [dependencies]
 debversion = "0.4"
 flate2 = "1"
+quick-xml = { version = "0.41", features = ["serialize"] }
+serde = { version = "1", features = ["derive"] }
 slint = "=1.18.1"
 tar = "0.4"
+tempfile = "3"
 zstd = "0.13"
 
 [build-dependencies]

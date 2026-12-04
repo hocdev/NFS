@@ -18,6 +18,7 @@ mod iso;
 mod language;
 mod language_payload;
 mod locale_registry;
+mod profile;
 mod rsa_sign;
 mod scan_cache;
 mod squash;
@@ -25,6 +26,7 @@ mod types;
 mod xz;
 
 use engine::{build_iso, export_package_files, extract_iso, inspect_iso};
+use profile::Profile;
 use types::{Image, Package, Plan};
 
 #[cfg(target_os = "windows")]
@@ -349,6 +351,39 @@ fn update_language_choices(ui: &MainWindow, img: &Image, selected: &BTreeSet<Str
     ui.set_languages_to_add(selected.len() as i32);
 }
 
+fn update_added_packages(ui: &MainWindow, paths: &[PathBuf]) {
+    let items: Vec<_> = paths
+        .iter()
+        .map(|path| {
+            let metadata = std::fs::metadata(path).ok().filter(|m| m.is_file());
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            AddedPackageItem {
+                name: name.as_ref().into(),
+                file_name: name.as_ref().into(),
+                size_str: metadata
+                    .as_ref()
+                    .map_or_else(|| "—".to_string(), |m| format_bytes(m.len()))
+                    .into(),
+                path: path.display().to_string().into(),
+                status: if metadata.is_some() {
+                    "Hợp lệ"
+                } else {
+                    "Thiếu tệp"
+                }
+                .into(),
+            }
+        })
+        .collect();
+    ui.set_added_packages(ModelRc::from(Rc::new(VecModel::from(items))));
+}
+
+fn report_profile(ui: &MainWindow, message: &str) {
+    let mut log = ui.get_log_text().to_string();
+    log += &format!("{message}\n");
+    ui.set_log_text(log.into());
+    ui.set_status_bar_text(message.into());
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
 
@@ -495,8 +530,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let sort_column = Arc::new(Mutex::new(0i32));
     let sort_ascending = Arc::new(Mutex::new(true));
+    let profile_path = std::env::current_exe()?.with_file_name(".isolite-profile.xml");
     // 1. Open ISO
-    {
+    let open_iso = {
         let ui_weak = ui_handle.clone();
         let current_image = current_image.clone();
         let all_packages = all_packages.clone();
@@ -505,114 +541,264 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let replaced_folders = replaced_folders.clone();
         let sort_column = sort_column.clone();
         let sort_ascending = sort_ascending.clone();
-        main_window.on_open_iso_clicked(move || {
-            let file_opt = dialog::FileDialog::new()
-                .add_filter("Ảnh đĩa ISO", &["iso"])
-                .pick_file();
+        move |file_path: PathBuf, profile: Option<Profile>| {
+            let ui_weak = ui_weak.clone();
+            let current_image = current_image.clone();
+            let all_packages = all_packages.clone();
+            let selected_removals = selected_removals.clone();
+            let selected_languages = selected_languages.clone();
+            let replaced_folders = replaced_folders.clone();
+            let sort_column = sort_column.clone();
+            let sort_ascending = sort_ascending.clone();
 
-            if let Some(file_path) = file_opt {
-                let ui_weak = ui_weak.clone();
-                let current_image = current_image.clone();
-                let all_packages = all_packages.clone();
-                let selected_removals = selected_removals.clone();
-                let selected_languages = selected_languages.clone();
-                let replaced_folders = replaced_folders.clone();
-                let sort_column = sort_column.clone();
-                let sort_ascending = sort_ascending.clone();
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.set_is_loading_iso(true);
+                ui.set_status_bar_text("Đang đọc và phân tích cấu trúc tệp ISO...".into());
+                let mut log = ui.get_log_text().to_string();
+                log += &format!("\n▶ Đang mở tệp ISO: {}\n", file_path.display());
+                ui.set_log_text(log.into());
+            }
 
-                if let Some(ui) = ui_weak.upgrade() {
-                    ui.set_status_bar_text("Đang đọc và phân tích cấu trúc tệp ISO...".into());
-                    let mut log = ui.get_log_text().to_string();
-                    log += &format!("\n▶ Đang mở tệp ISO: {}\n", file_path.display());
-                    ui.set_log_text(log.into());
-                }
-
-                std::thread::spawn(move || {
-                    let log_cb = {
+            std::thread::spawn(move || {
+                let log_cb = {
+                    let ui_weak = ui_weak.clone();
+                    move |msg: &str| {
+                        let msg_string = msg.to_string();
                         let ui_weak = ui_weak.clone();
-                        move |msg: &str| {
-                            let msg_string = msg.to_string();
-                            let ui_weak = ui_weak.clone();
-                            let _ = slint::invoke_from_event_loop(move || {
-                                if let Some(ui) = ui_weak.upgrade() {
-                                    let mut cur_log = ui.get_log_text().to_string();
-                                    cur_log += &format!("{}\n", msg_string);
-                                    ui.set_log_text(cur_log.into());
-                                    ui.set_status_bar_text(msg_string.into());
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(ui) = ui_weak.upgrade() {
+                                let mut cur_log = ui.get_log_text().to_string();
+                                cur_log += &format!("{}\n", msg_string);
+                                ui.set_log_text(cur_log.into());
+                                ui.set_status_bar_text(msg_string.into());
+                            }
+                        });
+                    }
+                };
+
+                match inspect_iso(&file_path, log_cb) {
+                    Ok(img) => {
+                        let mut skipped = Vec::new();
+                        let mut removals = BTreeSet::new();
+                        let mut replacements = BTreeMap::new();
+                        let mut languages = BTreeSet::new();
+                        if let Some(saved) = &profile {
+                            for package in &saved.removals {
+                                if img
+                                    .packages
+                                    .iter()
+                                    .any(|pkg| pkg.name == *package && !pkg.protected_package)
+                                {
+                                    removals.insert(package.clone());
+                                } else {
+                                    skipped.push(format!("Gỡ gói: {package}"));
                                 }
-                            });
+                            }
+                            for replacement in &saved.replacements {
+                                if img
+                                    .packages
+                                    .iter()
+                                    .any(|pkg| pkg.name == replacement.package)
+                                {
+                                    replacements.insert(
+                                        replacement.package.clone(),
+                                        replacement.folder.clone(),
+                                    );
+                                } else {
+                                    skipped
+                                        .push(format!("Thay tệp của gói: {}", replacement.package));
+                                }
+                            }
+                            let catalog =
+                                language_payload::catalog(&img.glibc_abi, &img.architecture);
+                            for locale in &saved.locales {
+                                if !img.supported_locales.contains(locale) {
+                                    if catalog.contains_key(locale) {
+                                        languages.insert(locale.clone());
+                                    } else {
+                                        skipped.push(format!("Thêm ngôn ngữ: {locale}"));
+                                    }
+                                }
+                            }
                         }
-                    };
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(ui) = ui_weak.upgrade() {
+                                *all_packages.lock().unwrap() = img.packages.clone();
+                                *selected_removals.lock().unwrap() = removals;
+                                *replaced_folders.lock().unwrap() = replacements;
+                                *sort_column.lock().unwrap() = 0;
+                                *sort_ascending.lock().unwrap() = true;
+                                *selected_languages.lock().unwrap() = languages.clone();
+                                let has_flatpak = img.has_flatpak;
+                                ui.set_is_loading_iso(false);
+                                ui.set_iso_loaded(true);
+                                ui.set_iso_path_text(img.path.display().to_string().into());
+                                ui.set_iso_release_text(
+                                    profile
+                                        .as_ref()
+                                        .map_or(&img.release, |saved| &saved.release)
+                                        .as_str()
+                                        .into(),
+                                );
+                                ui.set_iso_distro_badge(img.distro_name.as_str().into());
+                                ui.set_language_search("".into());
+                                ui.set_language_index(0);
+                                update_language_choices(&ui, &img, &languages, "");
+                                ui.set_can_clean_flatpak(has_flatpak);
+                                ui.set_clean_flatpak(
+                                    has_flatpak
+                                        && profile
+                                            .as_ref()
+                                            .is_some_and(|saved| saved.clean_flatpak),
+                                );
+                                ui.set_flatpak_savings(format_bytes(img.flatpak_bytes).into());
+                                ui.set_remove_updatepool_office(
+                                    profile
+                                        .as_ref()
+                                        .is_none_or(|saved| saved.remove_updatepool_office),
+                                );
+                                if let Some(locale) = profile
+                                    .as_ref()
+                                    .and_then(|saved| saved.default_locale.as_ref())
+                                {
+                                    if let Some(index) = ui
+                                        .get_locale_choices()
+                                        .iter()
+                                        .position(|code| code.as_str() == locale)
+                                    {
+                                        ui.set_language_index(index as i32);
+                                    } else {
+                                        skipped.push(format!("Giao diện mặc định: {locale}"));
+                                    }
+                                }
+                                ui.set_package_tab(1);
+                                ui.set_search_text("".into());
+                                ui.set_sort_column(0);
+                                ui.set_sort_ascending(true);
 
-                    match inspect_iso(&file_path, log_cb) {
-                        Ok(img) => {
-                            *all_packages.lock().unwrap() = img.packages.clone();
-                            selected_removals.lock().unwrap().clear();
-                            replaced_folders.lock().unwrap().clear();
-                            *sort_column.lock().unwrap() = 0;
-                            *sort_ascending.lock().unwrap() = true;
-
-                            let all_packages_ui = all_packages.clone();
-                            let selected_removals_ui = selected_removals.clone();
-                            let replaced_folders_ui = replaced_folders.clone();
-
-                            let distro_name = img.distro_name.clone();
-                            let has_flatpak = img.has_flatpak;
-                            let flatpak_savings_str = format_bytes(img.flatpak_bytes);
-                            let release_str = img.release.clone();
-                            let path_str = img.path.display().to_string();
-                            let language_image = img.clone();
-                            selected_languages.lock().unwrap().clear();
-                            *current_image.lock().unwrap() = Some(img);
-
-                            let _ = slint::invoke_from_event_loop(move || {
-                                if let Some(ui) = ui_weak.upgrade() {
-                                    ui.set_iso_loaded(true);
-                                    ui.set_iso_path_text(path_str.into());
-                                    ui.set_iso_release_text(release_str.clone().into());
-                                    ui.set_iso_distro_badge(distro_name.into());
-                                    ui.set_language_search("".into());
-                                    update_language_choices(
+                                let pkgs = all_packages.lock().unwrap();
+                                let removals = selected_removals.lock().unwrap();
+                                let reps = replaced_folders.lock().unwrap();
+                                apply_package_filter(&ui, &pkgs, &removals, &reps, 1, "", 0, true);
+                                *current_image.lock().unwrap() = Some(img);
+                                if !skipped.is_empty() {
+                                    report_profile(
                                         &ui,
-                                        &language_image,
-                                        &BTreeSet::new(),
-                                        "",
+                                        &format!(
+                                            "ISO không hỗ trợ một số mục trong cấu hình XML.\n{}",
+                                            skipped.join("\n")
+                                        ),
                                     );
-                                    ui.set_can_clean_flatpak(has_flatpak);
-                                    ui.set_clean_flatpak(false);
-                                    ui.set_flatpak_savings(flatpak_savings_str.into());
-                                    ui.set_remove_updatepool_office(true);
-                                    ui.set_package_tab(1);
-                                    ui.set_search_text("".into());
-                                    ui.set_sort_column(0);
-                                    ui.set_sort_ascending(true);
-
-                                    let pkgs = all_packages_ui.lock().unwrap();
-                                    let removals = selected_removals_ui.lock().unwrap();
-                                    let reps = replaced_folders_ui.lock().unwrap();
-                                    apply_package_filter(
-                                        &ui, &pkgs, &removals, &reps, 1, "", 0, true,
+                                    ui.set_status_bar_text("Đã nạp cấu hình XML. Xem nhật ký để biết các mục bị bỏ qua.".into());
+                                } else if profile.is_some() {
+                                    report_profile(
+                                        &ui,
+                                        "Đã khôi phục các lựa chọn từ cấu hình XML.",
                                     );
+                                } else {
                                     ui.set_status_bar_text(
                                         "Đã nạp ảnh ISO hoàn tất. Sẵn sàng tùy biến.".into(),
                                     );
                                 }
-                            });
-                        }
-                        Err(e) => {
-                            let _ = slint::invoke_from_event_loop(move || {
-                                if let Some(ui) = ui_weak.upgrade() {
-                                    let mut cur_log = ui.get_log_text().to_string();
-                                    cur_log += &format!("❌ Lỗi nạp ISO: {}\n", e);
-                                    ui.set_log_text(cur_log.into());
-                                    ui.set_status_bar_text(format!("Lỗi: {}", e).into());
-                                }
-                            });
-                        }
+                            }
+                        });
                     }
-                });
+                    Err(e) => {
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(ui) = ui_weak.upgrade() {
+                                ui.set_is_loading_iso(false);
+                                let mut cur_log = ui.get_log_text().to_string();
+                                cur_log += &format!("❌ Lỗi nạp ISO: {}\n", e);
+                                ui.set_log_text(cur_log.into());
+                                ui.set_status_bar_text(format!("Lỗi: {}", e).into());
+                            }
+                        });
+                    }
+                }
+            });
+        }
+    };
+    main_window.on_open_iso_clicked({
+        let open_iso = open_iso.clone();
+        move || {
+            if let Some(path) = dialog::FileDialog::new()
+                .add_filter("Ảnh đĩa ISO", &["iso"])
+                .pick_file()
+            {
+                open_iso(path, None);
             }
-        });
+        }
+    });
+
+    match Profile::load(&profile_path) {
+        Ok(Some(saved)) => {
+            update_added_packages(&main_window, &saved.debs);
+            *staged_debs.lock().unwrap() = saved.debs.clone();
+            main_window.set_language_deb_count(saved.language_debs.len() as i32);
+            main_window.set_language_deb_paths(
+                saved
+                    .language_debs
+                    .iter()
+                    .map(|path| path.to_string_lossy())
+                    .collect::<Vec<_>>()
+                    .join("\n")
+                    .into(),
+            );
+            if let Some(path) = &saved.signing_key {
+                main_window.set_has_signing_key(true);
+                main_window.set_signing_key_text(
+                    path.file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .as_ref()
+                        .into(),
+                );
+            }
+            if let Some(path) = &saved.branding_dir {
+                main_window.set_has_branding_dir(true);
+                main_window.set_branding_dir_text(
+                    path.file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .as_ref()
+                        .into(),
+                );
+            }
+            *signing_key.lock().unwrap() = saved.signing_key.clone();
+            *branding_dir.lock().unwrap() = saved.branding_dir.clone();
+            for path in saved
+                .debs
+                .iter()
+                .chain(&saved.language_debs)
+                .chain(&saved.signing_key)
+                .filter(|path| !path.is_file())
+                .chain(
+                    saved
+                        .replacements
+                        .iter()
+                        .map(|item| &item.folder)
+                        .chain(&saved.branding_dir)
+                        .filter(|path| !path.is_dir()),
+                )
+            {
+                report_profile(
+                    &main_window,
+                    &format!(
+                        "Không tìm thấy đường dẫn trong cấu hình XML: {}",
+                        path.display()
+                    ),
+                );
+            }
+            open_iso(saved.iso.clone(), Some(saved));
+        }
+        Ok(None) => {}
+        Err(err) => report_profile(
+            &main_window,
+            &format!(
+                "Không đọc được cấu hình XML {}: {err}",
+                profile_path.display()
+            ),
+        ),
     }
 
     // 2. Extract ISO
@@ -658,36 +844,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .pick_files();
 
             if let Some(paths) = files {
-                let mut deb_items: Vec<AddedPackageItem> = Vec::new();
                 let mut debs = staged_debs.lock().unwrap();
-
-                for p in paths {
-                    let file_size = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
-                    let file_name = p
-                        .file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .to_string();
-                    deb_items.push(AddedPackageItem {
-                        name: file_name.clone().into(),
-                        file_name: file_name.into(),
-                        size_str: format_bytes(file_size).into(),
-                        path: p.display().to_string().into(),
-                        status: "Hợp lệ".into(),
-                    });
-                    debs.push(p);
-                }
-
+                debs.extend(paths);
                 if let Some(ui) = ui_weak.upgrade() {
-                    let old_model = ui.get_added_packages();
-                    let mut all_items = Vec::new();
-                    for i in 0..old_model.row_count() {
-                        if let Some(item) = old_model.row_data(i) {
-                            all_items.push(item);
-                        }
-                    }
-                    all_items.extend(deb_items);
-                    ui.set_added_packages(ModelRc::from(Rc::new(VecModel::from(all_items))));
+                    update_added_packages(&ui, &debs);
                     ui.set_status_bar_text("Đã thêm gói vào danh sách nhúng.".into());
                 }
             }
@@ -705,16 +865,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 debs.remove(index);
             }
             if let Some(ui) = ui_weak.upgrade() {
-                let old_model = ui.get_added_packages();
-                let mut all_items = Vec::new();
-                for i in 0..old_model.row_count() {
-                    if i != index {
-                        if let Some(item) = old_model.row_data(i) {
-                            all_items.push(item);
-                        }
-                    }
-                }
-                ui.set_added_packages(ModelRc::from(Rc::new(VecModel::from(all_items))));
+                update_added_packages(&ui, &debs);
             }
         });
     }
@@ -726,10 +877,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         main_window.on_clear_debs_clicked(move || {
             staged_debs.lock().unwrap().clear();
             if let Some(ui) = ui_weak.upgrade() {
-                ui.set_added_packages(ModelRc::from(Rc::new(VecModel::from(Vec::<
-                    AddedPackageItem,
-                >::new(
-                )))));
+                update_added_packages(&ui, &[]);
             }
         });
     }
@@ -1235,17 +1383,66 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
-    // 12. Build ISO Action
+    let collect_plan = move |ui: &MainWindow, img: Image| Plan {
+        original_release: img.release.clone(),
+        image: Image {
+            release: ui.get_iso_release_text().to_string(),
+            ..img
+        },
+        remove: selected_removals.lock().unwrap().clone(),
+        debs: staged_debs.lock().unwrap().clone(),
+        locales: selected_languages.lock().unwrap().iter().cloned().collect(),
+        default_locale: if ui.get_language_index() > 0 {
+            ui.get_locale_choices()
+                .row_data(ui.get_language_index() as usize)
+                .map(|s| s.to_string())
+        } else {
+            None
+        },
+        language_debs: ui
+            .get_language_deb_paths()
+            .lines()
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .collect(),
+        clean_flatpak: ui.get_clean_flatpak(),
+        remove_updatepool_office: ui.get_remove_updatepool_office(),
+        replaced_folders: replaced_folders.lock().unwrap().clone(),
+        signing_key: signing_key.lock().unwrap().clone(),
+        branding_dir: branding_dir.lock().unwrap().clone(),
+    };
+
     {
         let ui_weak = ui_handle.clone();
         let current_image = current_image.clone();
-        let staged_debs = staged_debs.clone();
-        let selected_removals = selected_removals.clone();
-        let selected_languages = selected_languages.clone();
-        let replaced_folders = replaced_folders.clone();
-        let signing_key = signing_key.clone();
-        let branding_dir = branding_dir.clone();
+        let collect_plan = collect_plan.clone();
+        main_window.on_save_profile_clicked(move || {
+            let (Some(ui), Some(img)) = (ui_weak.upgrade(), current_image.lock().unwrap().clone())
+            else {
+                return;
+            };
+            let result = Profile::from_plan(collect_plan(&ui, img))
+                .and_then(|profile| profile.save(&profile_path));
+            match result {
+                Ok(()) => report_profile(
+                    &ui,
+                    &format!("Đã lưu cấu hình XML: {}", profile_path.display()),
+                ),
+                Err(err) => {
+                    let message = format!(
+                        "Không lưu được cấu hình XML {}: {err}",
+                        profile_path.display()
+                    );
+                    report_profile(&ui, &message);
+                    dialog::alert_error("Lỗi lưu cấu hình XML", &message);
+                }
+            }
+        });
+    }
 
+    // 12. Build ISO Action
+    {
+        let ui_weak = ui_handle.clone();
         main_window.on_build_iso_clicked(move || {
             let cur = current_image.lock().unwrap().clone();
             if let Some(img) = cur {
@@ -1260,7 +1457,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
                 if let Some(dest_iso) = dest_opt {
                     let ui_weak = ui_weak.clone();
-                    let staged_debs = staged_debs.clone();
 
                     if let Some(ui) = ui_weak.upgrade() {
                         ui.set_is_building(true);
@@ -1268,42 +1464,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         ui.set_build_status("Đang chuẩn bị gói dữ liệu...".into());
                         ui.set_current_view(2); // Jump to options/build view
 
-                        // Collect selected packages to remove
-                        let remove_set = selected_removals.lock().unwrap().clone();
-                        let replace_map = replaced_folders.lock().unwrap().clone();
-
-                        let clean_flatpak = ui.get_clean_flatpak();
-                        let remove_updatepool_office = ui.get_remove_updatepool_office();
-                        let rel_name = ui.get_iso_release_text().to_string();
-
-                        let plan = Plan {
-                            original_release: img.release.clone(),
-                            image: Image {
-                                release: rel_name,
-                                ..img
-                            },
-                            remove: remove_set,
-                            debs: staged_debs.lock().unwrap().clone(),
-                            locales: selected_languages.lock().unwrap().iter().cloned().collect(),
-                            default_locale: if ui.get_language_index() > 0 {
-                                ui.get_locale_choices()
-                                    .row_data(ui.get_language_index() as usize)
-                                    .map(|s| s.to_string())
-                            } else {
-                                None
-                            },
-                            language_debs: ui
-                                .get_language_deb_paths()
-                                .split('\n')
-                                .filter(|s| !s.is_empty())
-                                .map(PathBuf::from)
-                                .collect(),
-                            clean_flatpak,
-                            remove_updatepool_office,
-                            replaced_folders: replace_map,
-                            signing_key: signing_key.lock().unwrap().clone(),
-                            branding_dir: branding_dir.lock().unwrap().clone(),
-                        };
+                        let plan = collect_plan(&ui, img);
 
                         std::thread::spawn(move || {
                             let log_cb = {
