@@ -403,7 +403,8 @@ fn validate_removals(inv: &Inventory, remove: &BTreeSet<String>) -> Result<()> {
         if !inv.records.contains_key(name) {
             return Err(format!("Không tìm thấy gói: {name}"));
         }
-        if inv.protected.contains(name) || !inv.apps.contains(name) {
+        let assistant_helper = name == "ai-assistant" && remove.contains("nfs-ai");
+        if inv.protected.contains(name) || (!inv.apps.contains(name) && !assistant_helper) {
             return Err(format!("Gói hệ thống được bảo vệ: {name}"));
         }
     }
@@ -430,8 +431,68 @@ fn validate_removals(inv: &Inventory, remove: &BTreeSet<String>) -> Result<()> {
     }
     Ok(())
 }
+
+fn pip_record_paths<'a>(site: &str, records: &'a str) -> impl Iterator<Item = String> + 'a {
+    let site = site.to_owned();
+    records.lines().filter_map(move |line| {
+        let relative = line.rsplitn(3, ',').nth(2)?.trim_matches('"');
+        let mut components: Vec<_> = site.split('/').collect();
+        for part in relative.split('/') {
+            match part {
+                "" => return None,
+                "." => {}
+                ".." => {
+                    components.pop()?;
+                }
+                part => components.push(part),
+            }
+        }
+        let path = components.join("/");
+        (path.starts_with(&format!("{site}/")) || path.starts_with("usr/local/bin/"))
+            .then_some(path)
+    })
+}
+
+fn assistant_python_files(
+    squash: &mut Squash,
+    paths: &BTreeMap<String, Node>,
+    assistant_files: &[String],
+) -> Result<BTreeSet<String>> {
+    let mut remove = BTreeSet::new();
+    let mut keep = BTreeSet::new();
+    for record in paths.keys().filter(|path| {
+        path.starts_with("usr/local/lib/")
+            && path.ends_with(".dist-info/RECORD")
+            && (path.contains("/dist-packages/") || path.contains("/site-packages/"))
+    }) {
+        let (info, _) = record.rsplit_once('/').unwrap();
+        let (site, _) = info.rsplit_once('/').unwrap();
+        let origin = indexed_text(squash, paths, &format!("{info}/direct_url.json"))
+            .and_then(|json| serde_json::from_str::<serde_json::Value>(&json).ok());
+        let wheel = origin
+            .as_ref()
+            .and_then(|json| json.get("url")?.as_str())
+            .and_then(|url| url.strip_prefix("file:///usr/share/aiassistant/pkgs/"));
+        let from_assistant = wheel.is_some_and(|wheel| {
+            assistant_files.contains(&format!("usr/share/aiassistant/pkgs/{wheel}"))
+        });
+        let entries = indexed_text(squash, paths, record)
+            .ok_or_else(|| format!("Không đọc được danh sách tệp Python: {record}"))?;
+        let files = pip_record_paths(site, &entries).filter(|path| {
+            paths.get(path).is_some_and(|node| !matches!(node.kind, Kind::Dir { .. }))
+        });
+        if from_assistant {
+            remove.extend(files);
+        } else {
+            keep.extend(files);
+        }
+    }
+    remove.retain(|path| !keep.contains(path));
+    Ok(remove)
+}
 fn integrate_packages(
     plan: &Plan,
+    remove: &BTreeSet<String>,
     squash: &mut Squash,
     paths: &BTreeMap<String, Node>,
     added: &mut BTreeMap<String, Vec<u8>>,
@@ -485,7 +546,7 @@ fn integrate_packages(
             .get("Package")
             .filter(|name| deb::valid_name(name))
             .ok_or("Thiếu tên Package hợp lệ")?;
-        if plan.remove.contains(name) || records.iter().any(|r| r.get("Package") == Some(name)) {
+        if remove.contains(name) || records.iter().any(|r| r.get("Package") == Some(name)) {
             return Err(format!(
                 "Gói {name} đã có trong dpkg hoặc đang được chọn gỡ"
             ));
@@ -696,17 +757,21 @@ pub fn build_iso<L: Fn(&str), P: Fn(i32, &str)>(
         let source_super = squash.superblock.clone();
         let paths = squash.paths()?;
         let inv = inventory(&mut squash, &paths)?;
-        validate_removals(&inv, &plan.remove)?;
+        let mut remove = plan.remove.clone();
+        if remove.contains("nfs-ai") && inv.records.contains_key("ai-assistant") {
+            remove.insert("ai-assistant".into());
+        }
+        validate_removals(&inv, &remove)?;
         let locales = language::selected_locales(&plan.locales, plan.default_locale.as_deref())?;
         let mut added = BTreeMap::new();
         let mut removed = BTreeSet::new();
         let mut retained_files = BTreeSet::new();
         for (name, owned) in &inv.lists {
-            if !plan.remove.contains(name) {
+            if !remove.contains(name) {
                 retained_files.extend(owned.iter().cloned());
             }
         }
-        for name in &plan.remove {
+        for name in &remove {
             for path in &inv.lists[name] {
                 if !retained_files.contains(path)
                     && paths
@@ -726,7 +791,49 @@ pub fn build_iso<L: Fn(&str), P: Fn(i32, &str)>(
                 }
             }
         }
-        if !plan.remove.is_empty() {
+        if remove.contains("nfs-ai") {
+            let mut assistant_paths = assistant_python_files(&mut squash, &paths, &inv.lists["nfs-ai"])?;
+            assistant_paths.extend(inv.lists["nfs-ai"].iter().filter(|path| removed.contains(*path)).cloned());
+            if let Some(files) = inv.lists.get("ai-assistant") {
+                assistant_paths.extend(files.iter().filter(|path| removed.contains(*path)).cloned());
+            }
+            for (path, node) in &paths {
+                if path.starts_with("usr/share/aiassistant/")
+                    && !matches!(node.kind, Kind::Dir { .. })
+                {
+                    assistant_paths.insert(path.clone());
+                }
+            }
+            assistant_paths.retain(|path| !retained_files.contains(path));
+            removed.extend(assistant_paths.iter().cloned());
+            // Prune directories that held deleted files and no longer contain payloads.
+            let mut parents = BTreeSet::new();
+            for path in &assistant_paths {
+                let mut parent = path.as_str();
+                while let Some((dir, _)) = parent.rsplit_once('/') {
+                    if retained_files.contains(dir)
+                        || !dir.starts_with("usr/")
+                        || dir.ends_with("/dist-packages")
+                        || dir.ends_with("/site-packages")
+                    {
+                        break;
+                    }
+                    parents.insert(dir.to_owned());
+                    parent = dir;
+                }
+            }
+            for dir in parents.into_iter().rev() {
+                let prefix = format!("{dir}/");
+                if paths.range(prefix.clone()..)
+                    .take_while(|(path, _)| path.starts_with(&prefix))
+                    .all(|(path, _)| removed.contains(path))
+                {
+                    removed.insert(dir);
+                }
+            }
+            log("Đã gỡ các tệp trợ lý NFS AI và thư viện Python có nguồn gốc từ bộ cài trợ lý.");
+        }
+        if !remove.is_empty() {
             let removed_services: Vec<String> = removed
                 .iter()
                 .filter(|p| p.ends_with(".service"))
@@ -743,17 +850,18 @@ pub fn build_iso<L: Fn(&str), P: Fn(i32, &str)>(
                     }
                 }
             }
-            let status = text(&mut squash, "var/lib/dpkg/status").ok_or("Missing dpkg status")?;
-            let status = status
-                .split("\n\n")
-                .filter(|r| {
-                    fields(r)
-                        .get("Package")
-                        .is_none_or(|n| !plan.remove.contains(n))
-                })
-                .collect::<Vec<_>>()
-                .join("\n\n");
-            added.insert("var/lib/dpkg/status".into(), status.into_bytes());
+            for db in ["var/lib/dpkg/status", "var/lib/dpkg/status-old", "var/lib/apt/extended_states"] {
+                if paths.contains_key(db) {
+                    let old = text(&mut squash, db).ok_or_else(|| format!("Không đọc được {db}"))?;
+                    let filtered = old.split("\n\n")
+                        .filter(|r| fields(r).get("Package").is_none_or(|n| !remove.contains(n)))
+                        .collect::<Vec<_>>()
+                        .join("\n\n");
+                    if filtered != old {
+                        added.insert(db.into(), filtered.into_bytes());
+                    }
+                }
+            }
         }
         if plan.clean_flatpak {
             for path in paths.keys() {
@@ -934,6 +1042,7 @@ pub fn build_iso<L: Fn(&str), P: Fn(i32, &str)>(
         let mut package_entries = BTreeMap::new();
         let package_versions = integrate_packages(
             plan,
+            &remove,
             &mut squash,
             &paths,
             &mut added,
@@ -1090,7 +1199,7 @@ pub fn build_iso<L: Fn(&str), P: Fn(i32, &str)>(
                     .lines()
                     .filter(|line| {
                         line.split_whitespace().next().is_none_or(|name| {
-                            !plan.remove.contains(name) && !package_versions.contains_key(name)
+                            !remove.contains(name) && !package_versions.contains_key(name)
                         })
                     })
                     .collect::<Vec<_>>()

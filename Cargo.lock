@@ -2283,6 +2283,7 @@ dependencies = [
  "flate2",
  "quick-xml",
  "serde",
+ "serde_json",
  "slint",
  "slint-build",
  "tar",

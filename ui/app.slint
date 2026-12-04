@@ -268,7 +268,7 @@ export component MainWindow inherits Window {
     callback close_window();
 
     // State properties
-    in-out property <int> current_view: 0; // 0: Packages, 1: Added Debs, 2: Options
+    in-out property <int> current_view: 0; // 0: Packages, 1: Added Debs, 2: Options, 3: Languages, 4: Build
     in-out property <int> package_tab: 1;  // 1: 3rd-party, 2: System
 
     in-out property <bool> iso_loaded: false;
@@ -285,6 +285,8 @@ export component MainWindow inherits Window {
     in-out property <bool> can_clean_flatpak: false;
     in-out property <string> flatpak_savings: "0 MB";
     in-out property <bool> remove_updatepool_office: true;
+    in property <bool> can_remove_nfs_ai: false;
+    in-out property <bool> remove_nfs_ai: false;
     in-out property <string> signing_key_text: "Không ký lại (giữ chữ ký gốc)";
     in-out property <bool> has_signing_key: false;
     in-out property <string> branding_dir_text: "Không dùng (giữ ảnh gốc)";
@@ -317,6 +319,7 @@ export component MainWindow inherits Window {
     callback extract_iso_clicked();
     callback build_iso_clicked();
     callback save_profile_clicked();
+    callback toggle_nfs_ai(bool);
     callback add_deb_clicked();
     callback remove_deb_clicked(int);
     callback clear_debs_clicked();
@@ -670,12 +673,41 @@ export component MainWindow inherits Window {
                                     colorize: root.current_view == 2 ? #ffffff : #94a3b8;
                                 }
                                 Text {
-                                    text: "Tùy chọn & Đóng gói";
+                                    text: "Tùy chọn";
                                     color: root.current_view == 2 ? #ffffff : #cbd5e1;
                                     font-size: 13px;
                                     font-weight: root.current_view == 2 ? 600 : 500;
                                     vertical-alignment: center;
                                 }
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        height: 42px;
+                        border-radius: 8px;
+                        background: root.current_view == 4 ? #3b82f6 : (build_nav.has-hover ? #334155 : transparent);
+                        animate background { duration: 150ms; easing: ease-out; }
+                        build_nav := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.current_view = 4; }
+                        }
+                        HorizontalLayout {
+                            padding-left: 14px;
+                            spacing: 12px;
+                            alignment: start;
+                            IconImage {
+                                source: @image-url("icons/rocket.svg");
+                                icon-width: 16px;
+                                icon-height: 16px;
+                                colorize: root.current_view == 4 ? #ffffff : #94a3b8;
+                            }
+                            Text {
+                                text: "Đóng gói";
+                                color: root.current_view == 4 ? #ffffff : #cbd5e1;
+                                font-size: 13px;
+                                font-weight: root.current_view == 4 ? 600 : 500;
+                                vertical-alignment: center;
                             }
                         }
                     }
@@ -700,7 +732,7 @@ export component MainWindow inherits Window {
                             enabled: root.iso_loaded && !root.is_loading_iso && !root.is_building;
                             mouse-cursor: self.enabled ? pointer : default;
                             clicked => {
-                                root.current_view = 2;
+                                root.current_view = 4;
                                 root.build_iso_clicked();
                             }
                         }
@@ -759,7 +791,8 @@ export component MainWindow inherits Window {
                             Text {
                                 text: root.current_view == 0 ? "Ứng Dụng & Gói Phần Mềm Trong Hệ Thống" :
                                       (root.current_view == 1 ? "Quản Lý Gói Cài Đặt Thêm Vào ISO (.deb)" :
-                                      (root.current_view == 3 ? "Ngôn ngữ của ISO" : "Tùy Chọn Hệ Thống & Tiến Trình Đóng Gói ISO"));
+                                      (root.current_view == 3 ? "Ngôn ngữ của ISO" :
+                                      (root.current_view == 2 ? "Tùy chọn hệ thống" : "Đóng gói ISO")));
                                 color: #f8fafc;
                                 font-size: 16px;
                                 font-weight: 700;
@@ -767,7 +800,8 @@ export component MainWindow inherits Window {
                             Text {
                                 text: root.current_view == 0 ? "Chọn hoặc bỏ chọn các phần mềm bạn muốn gỡ bỏ để tối ưu dung lượng" :
                                       (root.current_view == 1 ? "Gói Debian được tích hợp vào SquashFS khi tạo ISO" :
-                                      (root.current_view == 3 ? "Tích chọn ngôn ngữ cần thêm và đặt giao diện mặc định của ISO mới" : "Dọn dẹp và đóng gói ISO"));
+                                      (root.current_view == 3 ? "Tích chọn ngôn ngữ cần thêm và đặt giao diện mặc định của ISO mới" :
+                                      (root.current_view == 2 ? "Thiết lập ISO đầu ra và chọn các thành phần cần dọn" : "Tạo ISO và theo dõi tiến trình")));
                                 color: #94a3b8;
                                 font-size: 12px;
                             }
@@ -1446,344 +1480,384 @@ export component MainWindow inherits Window {
                         }
                     }
 
-                    // ---------- VIEW 2: OPTIONS & BUILD ----------
                     if root.current_view == 2: VerticalLayout {
                         padding: 24px;
-                        spacing: 18px;
+                        spacing: 16px;
 
-                        // Options Grid
-                        HorizontalLayout {
-                            spacing: 16px;
+                        Rectangle {
+                            border-radius: 10px;
+                            background: #1e293b;
+                            border-width: 1px;
+                            border-color: #334155;
 
-                            // Options Card
-                            Rectangle {
-                                border-radius: 10px;
-                                background: #1e293b;
-                                border-width: 1px;
-                                border-color: #334155;
+                            VerticalLayout {
+                                padding: 18px;
+                                spacing: 14px;
+
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    alignment: start;
+                                    IconImage {
+                                        source: @image-url("icons/settings.svg");
+                                        icon-width: 18px;
+                                        icon-height: 18px;
+                                        colorize: #38bdf8;
+                                    }
+                                    Text {
+                                        text: "Thông tin ISO";
+                                        color: #f8fafc;
+                                        font-size: 15px;
+                                        font-weight: 700;
+                                        vertical-alignment: center;
+                                    }
+                                }
 
                                 VerticalLayout {
-                                    padding: 18px;
-                                    spacing: 14px;
+                                    spacing: 6px;
+                                    Text {
+                                        text: "Tên bản phát hành hệ điều hành (Release Name):";
+                                        color: #cbd5e1;
+                                        font-size: 13px;
+                                        font-weight: 600;
+                                    }
+                                    LineEdit {
+                                        text <=> root.iso_release_text;
+                                        enabled: root.iso_loaded;
+                                        placeholder-text: "Nhập tên bản phát hành mới...";
+                                        font-size: 13px;
+                                        height: 36px;
+                                    }
+                                }
 
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    alignment: start;
+
+                                    Text {
+                                        text: "Chữ ký RSA ISO:";
+                                        color: #cbd5e1;
+                                        font-size: 12px;
+                                        font-weight: 600;
+                                        vertical-alignment: center;
+                                    }
+
+                                    Text {
+                                        horizontal-stretch: 1;
+                                        text: root.signing_key_text;
+                                        color: root.has_signing_key ? #4ade80 : #94a3b8;
+                                        font-size: 12px;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+
+                                    Rectangle {
+                                        height: 26px;
+                                        border-radius: 6px;
+                                        background: sel_key_ta.has-hover ? #334155 : #0f172a;
+                                        border-width: 1px;
+                                        border-color: #475569;
+                                        animate background { duration: 150ms; easing: ease-out; }
+                                        sel_key_ta := TouchArea {
+                                            enabled: !root.is_building;
+                                            mouse-cursor: !root.is_building ? pointer : default;
+                                            clicked => { root.select_signing_key_clicked(); }
+                                        }
+                                        HorizontalLayout {
+                                            padding-left: 10px;
+                                            padding-right: 10px;
+                                            Text { text: "Chọn .pem..."; color: #e2e8f0; font-size: 11px; font-weight: 600; vertical-alignment: center; }
+                                        }
+                                    }
+
+                                    Rectangle {
+                                        height: 26px;
+                                        border-radius: 6px;
+                                        background: gen_key_ta.has-hover ? #1d4ed8 : #2563eb;
+                                        animate background { duration: 150ms; easing: ease-out; }
+                                        gen_key_ta := TouchArea {
+                                            enabled: !root.is_building;
+                                            mouse-cursor: !root.is_building ? pointer : default;
+                                            clicked => { root.generate_signing_key_clicked(); }
+                                        }
+                                        HorizontalLayout {
+                                            padding-left: 10px;
+                                            padding-right: 10px;
+                                            Text { text: "Tạo khóa RSA..."; color: #ffffff; font-size: 11px; font-weight: 600; vertical-alignment: center; }
+                                        }
+                                    }
+
+                                    if root.has_signing_key: Rectangle {
+                                        height: 26px;
+                                        border-radius: 6px;
+                                        background: clr_key_ta.has-hover ? #b91c1c : #dc2626;
+                                        animate background { duration: 150ms; easing: ease-out; }
+                                        clr_key_ta := TouchArea {
+                                            enabled: !root.is_building;
+                                            mouse-cursor: !root.is_building ? pointer : default;
+                                            clicked => { root.clear_signing_key_clicked(); }
+                                        }
+                                        HorizontalLayout {
+                                            padding-left: 8px;
+                                            padding-right: 8px;
+                                            Text { text: "Bỏ"; color: #ffffff; font-size: 11px; font-weight: 600; vertical-alignment: center; }
+                                        }
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    alignment: start;
+
+                                    Text {
+                                        text: "Thư mục ảnh / Branding:";
+                                        color: #cbd5e1;
+                                        font-size: 12px;
+                                        font-weight: 600;
+                                        vertical-alignment: center;
+                                    }
+
+                                    Text {
+                                        horizontal-stretch: 1;
+                                        text: root.branding_dir_text;
+                                        color: root.has_branding_dir ? #4ade80 : #94a3b8;
+                                        font-size: 12px;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+
+                                    Rectangle {
+                                        height: 26px;
+                                        border-radius: 6px;
+                                        background: sel_brand_ta.has-hover ? #334155 : #0f172a;
+                                        border-width: 1px;
+                                        border-color: #475569;
+                                        animate background { duration: 150ms; easing: ease-out; }
+                                        sel_brand_ta := TouchArea {
+                                            enabled: !root.is_building;
+                                            mouse-cursor: !root.is_building ? pointer : default;
+                                            clicked => { root.select_branding_clicked(); }
+                                        }
+                                        HorizontalLayout {
+                                            padding-left: 10px;
+                                            padding-right: 10px;
+                                            Text { text: "Chọn thư mục..."; color: #e2e8f0; font-size: 11px; font-weight: 600; vertical-alignment: center; }
+                                        }
+                                    }
+
+                                    if root.has_default_branding_dir && !root.has_branding_dir: Rectangle {
+                                        height: 26px;
+                                        border-radius: 6px;
+                                        background: def_brand_ta.has-hover ? #1d4ed8 : #2563eb;
+                                        animate background { duration: 150ms; easing: ease-out; }
+                                        def_brand_ta := TouchArea {
+                                            enabled: !root.is_building;
+                                            mouse-cursor: !root.is_building ? pointer : default;
+                                            clicked => { root.use_default_branding_clicked(); }
+                                        }
+                                        HorizontalLayout {
+                                            padding-left: 10px;
+                                            padding-right: 10px;
+                                            Text { text: "Dùng branding_edit"; color: #ffffff; font-size: 11px; font-weight: 600; vertical-alignment: center; }
+                                        }
+                                    }
+
+                                    if root.has_branding_dir: Rectangle {
+                                        height: 26px;
+                                        border-radius: 6px;
+                                        background: clr_brand_ta.has-hover ? #b91c1c : #dc2626;
+                                        animate background { duration: 150ms; easing: ease-out; }
+                                        clr_brand_ta := TouchArea {
+                                            enabled: !root.is_building;
+                                            mouse-cursor: !root.is_building ? pointer : default;
+                                            clicked => { root.clear_branding_clicked(); }
+                                        }
+                                        HorizontalLayout {
+                                            padding-left: 8px;
+                                            padding-right: 8px;
+                                            Text { text: "Bỏ"; color: #ffffff; font-size: 11px; font-weight: 600; vertical-alignment: center; }
+                                        }
+                                    }
+                                }
+
+                                Text {
+                                    text: "Tự động cập nhật /etc/os-release, boot menu, md5sum và cấu trúc ISO. Bộ nén, quyền Linux và metadata hệ thống được đảm bảo nguyên vẹn.";
+                                    color: #94a3b8;
+                                    wrap: word-wrap;
+                                    font-size: 12px;
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            border-radius: 10px;
+                            background: #1e293b;
+                            border-width: 1px;
+                            border-color: #334155;
+
+                            VerticalLayout {
+                                padding: 18px;
+                                spacing: 12px;
+
+                                Text {
+                                    text: "Dọn dẹp trong ISO";
+                                    color: #f8fafc;
+                                    font-size: 15px;
+                                    font-weight: 700;
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    alignment: start;
+                                    VerticalLayout {
+                                        alignment: center;
+                                        AppCheckBox {
+                                            checked <=> root.remove_updatepool_office;
+                                            enabled: root.iso_loaded;
+                                            checked_color: #2563eb;
+                                            unchecked_border: #94a3b8;
+                                        }
+                                    }
+                                    Text {
+                                        text: "Xoá bộ cài WPS Office và Foxit từ updatepool trong ISO (Tiết kiệm ~711 MB)";
+                                        color: root.iso_loaded ? #f1f5f9 : #64748b;
+                                        font-size: 13px;
+                                        vertical-alignment: center;
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    alignment: start;
+                                    VerticalLayout {
+                                        alignment: center;
+                                        AppCheckBox {
+                                            checked <=> root.clean_flatpak;
+                                            enabled: root.can_clean_flatpak;
+                                            checked_color: #2563eb;
+                                            unchecked_border: #94a3b8;
+                                        }
+                                    }
+                                    Text {
+                                        text: root.can_clean_flatpak
+                                            ? ("Dọn dẹp kho Flatpak, Runtime & Dữ liệu thừa (Tiết kiệm ~" + root.flatpak_savings + ")")
+                                            : "Bản ISO này không có ứng dụng Flatpak cài sẵn";
+                                        color: root.can_clean_flatpak ? #f1f5f9 : #64748b;
+                                        font-size: 13px;
+                                        vertical-alignment: center;
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    alignment: start;
+                                    VerticalLayout {
+                                        alignment: center;
+                                        AppCheckBox {
+                                            checked <=> root.remove_nfs_ai;
+                                            enabled: root.can_remove_nfs_ai && !root.is_loading_iso && !root.is_building;
+                                            checked_color: #2563eb;
+                                            unchecked_border: #94a3b8;
+                                            toggled(checked) => { root.toggle_nfs_ai(checked); }
+                                        }
+                                    }
+                                    Text {
+                                        text: root.iso_loaded && !root.can_remove_nfs_ai
+                                            ? "ISO không có trợ lý NFS AI có thể gỡ"
+                                            : "Gỡ hoàn toàn trợ lý NFS AI và thư viện đi kèm";
+                                        color: root.can_remove_nfs_ai ? #f1f5f9 : #64748b;
+                                        font-size: 13px;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                        }
+
+                        Rectangle { vertical-stretch: 1; }
+                    }
+
+                    if root.current_view == 4: VerticalLayout {
+                        padding: 24px;
+                        spacing: 16px;
+
+                        Rectangle {
+                            border-radius: 10px;
+                            background: #1e293b;
+                            border-width: 1px;
+                            border-color: #334155;
+
+                            VerticalLayout {
+                                padding: 18px;
+                                spacing: 14px;
+
+                                VerticalLayout {
+                                    spacing: 8px;
                                     HorizontalLayout {
                                         spacing: 8px;
                                         alignment: start;
                                         IconImage {
-                                            source: @image-url("icons/settings.svg");
+                                            source: @image-url("icons/rocket.svg");
                                             icon-width: 18px;
                                             icon-height: 18px;
                                             colorize: #38bdf8;
                                         }
                                         Text {
-                                            text: "Tùy Chọn Tinh Chỉnh Hệ Thống";
+                                            text: "Tạo ảnh ISO";
                                             color: #f8fafc;
                                             font-size: 15px;
                                             font-weight: 700;
                                             vertical-alignment: center;
                                         }
                                     }
-
-                                    VerticalLayout {
-                                        spacing: 6px;
-                                        Text {
-                                            text: "Tên bản phát hành hệ điều hành (Release Name):";
-                                            color: #cbd5e1;
-                                            font-size: 13px;
-                                            font-weight: 600;
-                                        }
-                                        LineEdit {
-                                            text <=> root.iso_release_text;
-                                            enabled: root.iso_loaded;
-                                            placeholder-text: "Nhập tên bản phát hành mới...";
-                                            font-size: 13px;
-                                            height: 36px;
-                                        }
-                                    }
-
-                                    HorizontalLayout {
-                                        spacing: 8px;
-                                        alignment: start;
-                                        VerticalLayout {
-                                            alignment: center;
-                                            AppCheckBox {
-                                                checked <=> root.remove_updatepool_office;
-                                                enabled: root.iso_loaded;
-                                                checked_color: #2563eb;
-                                                unchecked_border: #94a3b8;
-                                            }
-                                        }
-                                        Text {
-                                            text: "Xoá bộ cài WPS Office và Foxit từ updatepool trong ISO (Tiết kiệm ~711 MB)";
-                                            color: root.iso_loaded ? #f1f5f9 : #64748b;
-                                            font-size: 13px;
-                                            vertical-alignment: center;
-                                        }
-                                    }
-
-                                    HorizontalLayout {
-                                        spacing: 8px;
-                                        alignment: start;
-                                        VerticalLayout {
-                                            alignment: center;
-                                            AppCheckBox {
-                                                checked <=> root.clean_flatpak;
-                                                enabled: root.can_clean_flatpak;
-                                                checked_color: #2563eb;
-                                                unchecked_border: #94a3b8;
-                                            }
-                                        }
-                                        Text {
-                                            text: root.can_clean_flatpak
-                                                ? ("Dọn dẹp kho Flatpak, Runtime & Dữ liệu thừa (Tiết kiệm ~" + root.flatpak_savings + ")")
-                                                : "Bản ISO này không có ứng dụng Flatpak cài sẵn";
-                                            color: root.can_clean_flatpak ? #f1f5f9 : #64748b;
-                                            font-size: 13px;
-                                            vertical-alignment: center;
-                                        }
-                                    }
-
-                                    HorizontalLayout {
-                                        spacing: 8px;
-                                        alignment: start;
-
-                                        Text {
-                                            text: "Chữ ký RSA ISO:";
-                                            color: #cbd5e1;
-                                            font-size: 12px;
-                                            font-weight: 600;
-                                            vertical-alignment: center;
-                                        }
-
-                                        Text {
-                                            horizontal-stretch: 1;
-                                            text: root.signing_key_text;
-                                            color: root.has_signing_key ? #4ade80 : #94a3b8;
-                                            font-size: 12px;
-                                            vertical-alignment: center;
-                                            overflow: elide;
-                                        }
-
-                                        Rectangle {
-                                            height: 26px;
-                                            border-radius: 6px;
-                                            background: sel_key_ta.has-hover ? #334155 : #0f172a;
-                                            border-width: 1px;
-                                            border-color: #475569;
-                                            animate background { duration: 150ms; easing: ease-out; }
-                                            sel_key_ta := TouchArea {
-                                                enabled: !root.is_building;
-                                                mouse-cursor: !root.is_building ? pointer : default;
-                                                clicked => { root.select_signing_key_clicked(); }
-                                            }
-                                            HorizontalLayout {
-                                                padding-left: 10px;
-                                                padding-right: 10px;
-                                                Text { text: "Chọn .pem..."; color: #e2e8f0; font-size: 11px; font-weight: 600; vertical-alignment: center; }
-                                            }
-                                        }
-
-                                        Rectangle {
-                                            height: 26px;
-                                            border-radius: 6px;
-                                            background: gen_key_ta.has-hover ? #1d4ed8 : #2563eb;
-                                            animate background { duration: 150ms; easing: ease-out; }
-                                            gen_key_ta := TouchArea {
-                                                enabled: !root.is_building;
-                                                mouse-cursor: !root.is_building ? pointer : default;
-                                                clicked => { root.generate_signing_key_clicked(); }
-                                            }
-                                            HorizontalLayout {
-                                                padding-left: 10px;
-                                                padding-right: 10px;
-                                                Text { text: "Tạo khóa RSA..."; color: #ffffff; font-size: 11px; font-weight: 600; vertical-alignment: center; }
-                                            }
-                                        }
-
-                                        if root.has_signing_key: Rectangle {
-                                            height: 26px;
-                                            border-radius: 6px;
-                                            background: clr_key_ta.has-hover ? #b91c1c : #dc2626;
-                                            animate background { duration: 150ms; easing: ease-out; }
-                                            clr_key_ta := TouchArea {
-                                                enabled: !root.is_building;
-                                                mouse-cursor: !root.is_building ? pointer : default;
-                                                clicked => { root.clear_signing_key_clicked(); }
-                                            }
-                                            HorizontalLayout {
-                                                padding-left: 8px;
-                                                padding-right: 8px;
-                                                Text { text: "Bỏ"; color: #ffffff; font-size: 11px; font-weight: 600; vertical-alignment: center; }
-                                            }
-                                        }
-                                    }
-
-                                    HorizontalLayout {
-                                        spacing: 8px;
-                                        alignment: start;
-
-                                        Text {
-                                            text: "Thư mục ảnh / Branding:";
-                                            color: #cbd5e1;
-                                            font-size: 12px;
-                                            font-weight: 600;
-                                            vertical-alignment: center;
-                                        }
-
-                                        Text {
-                                            horizontal-stretch: 1;
-                                            text: root.branding_dir_text;
-                                            color: root.has_branding_dir ? #4ade80 : #94a3b8;
-                                            font-size: 12px;
-                                            vertical-alignment: center;
-                                            overflow: elide;
-                                        }
-
-                                        Rectangle {
-                                            height: 26px;
-                                            border-radius: 6px;
-                                            background: sel_brand_ta.has-hover ? #334155 : #0f172a;
-                                            border-width: 1px;
-                                            border-color: #475569;
-                                            animate background { duration: 150ms; easing: ease-out; }
-                                            sel_brand_ta := TouchArea {
-                                                enabled: !root.is_building;
-                                                mouse-cursor: !root.is_building ? pointer : default;
-                                                clicked => { root.select_branding_clicked(); }
-                                            }
-                                            HorizontalLayout {
-                                                padding-left: 10px;
-                                                padding-right: 10px;
-                                                Text { text: "Chọn thư mục..."; color: #e2e8f0; font-size: 11px; font-weight: 600; vertical-alignment: center; }
-                                            }
-                                        }
-
-                                        if root.has_default_branding_dir && !root.has_branding_dir: Rectangle {
-                                            height: 26px;
-                                            border-radius: 6px;
-                                            background: def_brand_ta.has-hover ? #1d4ed8 : #2563eb;
-                                            animate background { duration: 150ms; easing: ease-out; }
-                                            def_brand_ta := TouchArea {
-                                                enabled: !root.is_building;
-                                                mouse-cursor: !root.is_building ? pointer : default;
-                                                clicked => { root.use_default_branding_clicked(); }
-                                            }
-                                            HorizontalLayout {
-                                                padding-left: 10px;
-                                                padding-right: 10px;
-                                                Text { text: "Dùng branding_edit"; color: #ffffff; font-size: 11px; font-weight: 600; vertical-alignment: center; }
-                                            }
-                                        }
-
-                                        if root.has_branding_dir: Rectangle {
-                                            height: 26px;
-                                            border-radius: 6px;
-                                            background: clr_brand_ta.has-hover ? #b91c1c : #dc2626;
-                                            animate background { duration: 150ms; easing: ease-out; }
-                                            clr_brand_ta := TouchArea {
-                                                enabled: !root.is_building;
-                                                mouse-cursor: !root.is_building ? pointer : default;
-                                                clicked => { root.clear_branding_clicked(); }
-                                            }
-                                            HorizontalLayout {
-                                                padding-left: 8px;
-                                                padding-right: 8px;
-                                                Text { text: "Bỏ"; color: #ffffff; font-size: 11px; font-weight: 600; vertical-alignment: center; }
-                                            }
-                                        }
-                                    }
-
                                     Text {
-                                        text: "Tự động cập nhật /etc/os-release, boot menu, md5sum và cấu trúc ISO. Bộ nén, quyền Linux và metadata hệ thống được đảm bảo nguyên vẹn.";
+                                        text: "Tiến trình sẽ áp dụng tất cả thay đổi, gỡ gói, nạp gói mới, tái tạo SquashFS và cập nhật ISO bootable.";
                                         color: #94a3b8;
-                                        wrap: word-wrap;
                                         font-size: 12px;
                                     }
                                 }
-                            }
-
-                            // Build Action Card
-                            Rectangle {
-                                width: 320px;
-                                border-radius: 10px;
-                                background: #1e293b;
-                                border-width: 1px;
-                                border-color: #334155;
 
                                 VerticalLayout {
-                                    padding: 18px;
-                                    spacing: 14px;
-                                    alignment: space-between;
-
-                                    VerticalLayout {
-                                        spacing: 8px;
-                                        HorizontalLayout {
-                                            spacing: 8px;
-                                            alignment: start;
-                                            IconImage {
-                                                source: @image-url("icons/rocket.svg");
-                                                icon-width: 18px;
-                                                icon-height: 18px;
-                                                colorize: #38bdf8;
-                                            }
-                                            Text {
-                                                text: "Bắt Đầu Đóng Gói";
-                                                color: #f8fafc;
-                                                font-size: 15px;
-                                                font-weight: 700;
-                                                vertical-alignment: center;
-                                            }
-                                        }
-                                        Text {
-                                            text: "Tiến trình sẽ áp dụng tất cả thay đổi, gỡ gói, nạp gói mới, tái tạo SquashFS và cập nhật ISO bootable.";
-                                            color: #94a3b8;
-                                            font-size: 12px;
-                                        }
+                                    spacing: 6px;
+                                    Text {
+                                        text: "Tiến độ: " + root.build_progress + "%";
+                                        color: #38bdf8;
+                                        font-size: 12px;
+                                        font-weight: 700;
                                     }
-
-                                    VerticalLayout {
-                                        spacing: 6px;
-                                        Text {
-                                            text: "Tiến độ: " + root.build_progress + "%";
-                                            color: #38bdf8;
-                                            font-size: 12px;
-                                            font-weight: 700;
-                                        }
-                                        // Progress Bar Track
+                                    // Progress Bar Track
+                                    Rectangle {
+                                        height: 10px;
+                                        border-radius: 5px;
+                                        background: #0f172a;
+                                        // Bar Fill
                                         Rectangle {
+                                            x: 0px;
+                                            y: 0px;
                                             height: 10px;
+                                            width: parent.width * (root.build_progress / 100);
                                             border-radius: 5px;
-                                            background: #0f172a;
-                                            // Bar Fill
-                                            Rectangle {
-                                                x: 0px;
-                                                y: 0px;
-                                                height: 10px;
-                                                width: parent.width * (root.build_progress / 100);
-                                                border-radius: 5px;
-                                                background: #3b82f6;
-                                                animate width { duration: 200ms; easing: ease-out; }
-                                            }
-                                        }
-                                        Text {
-                                            text: root.build_status;
-                                            color: #94a3b8;
-                                            font-size: 11px;
-                                            overflow: elide;
+                                            background: #3b82f6;
+                                            animate width { duration: 200ms; easing: ease-out; }
                                         }
                                     }
+                                    Text {
+                                        text: root.build_status;
+                                        color: #94a3b8;
+                                        font-size: 11px;
+                                        overflow: elide;
+                                    }
+                                }
 
-                                    Button {
-                                        text: root.is_building ? "Đang xử lý..." : "BẮT ĐẦU TẠO ISO";
-                                        enabled: root.iso_loaded && !root.is_loading_iso && !root.is_building;
-                                        clicked => { root.build_iso_clicked(); }
-                                    }
+                                Button {
+                                    text: root.is_building ? "Đang xử lý..." : "BẮT ĐẦU TẠO ISO";
+                                    enabled: root.iso_loaded && !root.is_loading_iso && !root.is_building;
+                                    clicked => { root.build_iso_clicked(); }
                                 }
                             }
                         }
 
                         // Live Log Console
                         Rectangle {
+                            vertical-stretch: 1;
                             border-radius: 8px;
                             background: #050914;
                             border-width: 1px;
@@ -1794,14 +1868,14 @@ export component MainWindow inherits Window {
                                 spacing: 6px;
 
                                 Text {
-                                    text: "NHẬT KÝ TIẾN TRÌNH (LOG CONSOLE)";
+                                    text: "Nhật ký tiến trình";
                                     color: #64748b;
                                     font-size: 11px;
                                     font-weight: 700;
                                 }
 
                                 ScrollView {
-                                    height: 150px;
+                                    vertical-stretch: 1;
                                     VerticalLayout {
                                         width: parent.visible-width;
                                         alignment: start;
@@ -1820,7 +1894,6 @@ export component MainWindow inherits Window {
                             }
                         }
                     }
-
 
                     if root.current_view == 3: VerticalLayout {
                         padding: 24px; spacing: 14px;

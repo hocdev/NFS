@@ -60,6 +60,10 @@ Sau khi chọn các mục cần gỡ, thêm hoặc sửa, bấm **Lưu cấu hì
 
 Tệp lưu danh sách gói cần gỡ, đường dẫn gói DEB và thư mục thay thế, ngôn ngữ, tên bản phát hành, các tùy chọn dọn dẹp, thư mục branding và đường dẫn khóa ký nếu đã chọn. Các tệp nguồn vẫn cần nằm ở đường dẫn đã lưu. Nếu có mục bị thiếu hoặc ISO không hỗ trợ mục đã lưu, xem nhật ký trong ứng dụng. Việc tạo ISO mới vẫn bắt đầu từ nút **Tạo ISO**.
 
+## Gỡ trợ lý NFS AI
+
+Trong **Tùy chọn → Dọn dẹp trong ISO**, tích **Gỡ hoàn toàn trợ lý NFS AI và thư viện đi kèm**. Có thể lưu lựa chọn này bằng **Lưu cấu hình XML**. Khi tạo ISO trong mục **Đóng gói**, ISOLite gỡ hai gói `nfs-ai` và `ai-assistant` cùng các tệp Python do bộ cài trợ lý cài đặt. Trên dòng lệnh, dùng `--remove nfs-ai`.
+
 ## Thêm gói Debian
 
 Gói được chọn ở mục thêm gói hoặc qua `--deb` được giải nén vào root SquashFS ngay khi build. ISOLite ghi quyền Linux, UID/GID, thời gian sửa, symlink, danh sách tệp của gói và trạng thái đã cài trong cơ sở dữ liệu dpkg. Không cần chạy trình cài gói khi khởi động.

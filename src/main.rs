@@ -291,6 +291,7 @@ fn apply_package_filter(
 
     ui.set_packages(ModelRc::from(Rc::new(VecModel::from(items))));
     ui.set_selected_count(selected_removals.len() as i32);
+    ui.set_remove_nfs_ai(selected_removals.contains("nfs-ai"));
 }
 
 fn update_language_choices(ui: &MainWindow, img: &Image, selected: &BTreeSet<String>, query: &str) {
@@ -632,6 +633,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 let has_flatpak = img.has_flatpak;
                                 ui.set_is_loading_iso(false);
                                 ui.set_iso_loaded(true);
+                                ui.set_can_remove_nfs_ai(img.packages.iter().any(|pkg| {
+                                    pkg.name == "nfs-ai" && !pkg.protected_package
+                                }));
                                 ui.set_iso_path_text(img.path.display().to_string().into());
                                 ui.set_iso_release_text(
                                     profile
@@ -1024,6 +1028,40 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     sa,
                 );
             }
+        });
+    }
+
+    {
+        let ui_weak = ui_handle.clone();
+        let all_packages = all_packages.clone();
+        let selected_removals = selected_removals.clone();
+        let replaced_folders = replaced_folders.clone();
+        let sort_column = sort_column.clone();
+        let sort_ascending = sort_ascending.clone();
+        main_window.on_toggle_nfs_ai(move |checked| {
+            let Some(ui) = ui_weak.upgrade() else {
+                return;
+            };
+            if !ui.get_can_remove_nfs_ai() || ui.get_is_loading_iso() || ui.get_is_building() {
+                return;
+            }
+            let pkgs = all_packages.lock().unwrap();
+            let mut removals = selected_removals.lock().unwrap();
+            if checked {
+                removals.insert("nfs-ai".into());
+            } else {
+                removals.remove("nfs-ai");
+            }
+            apply_package_filter(
+                &ui,
+                &pkgs,
+                &removals,
+                &replaced_folders.lock().unwrap(),
+                ui.get_package_tab(),
+                &ui.get_search_text(),
+                *sort_column.lock().unwrap(),
+                *sort_ascending.lock().unwrap(),
+            );
         });
     }
 
@@ -1462,7 +1500,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         ui.set_is_building(true);
                         ui.set_build_progress(0);
                         ui.set_build_status("Đang chuẩn bị gói dữ liệu...".into());
-                        ui.set_current_view(2); // Jump to options/build view
+                        ui.set_current_view(4);
 
                         let plan = collect_plan(&ui, img);
 
