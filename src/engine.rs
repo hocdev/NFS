@@ -42,8 +42,69 @@ struct Inventory {
     lists: BTreeMap<String, Vec<String>>,
     protected: BTreeSet<String>,
     apps: BTreeSet<String>,
+    removable_system: BTreeSet<String>,
     providers: BTreeMap<String, BTreeSet<String>>,
 }
+
+impl Inventory {
+    fn can_remove(&self, name: &str) -> bool {
+        !self.protected.contains(name)
+            && (self.apps.contains(name)
+                || self.removable_system.contains(name)
+                || (name == "ai-assistant" && self.apps.contains("nfs-ai")))
+    }
+}
+
+fn is_optional_system_payload<'a>(
+    name: &str,
+    data: &BTreeMap<String, String>,
+    mut paths: impl Iterator<Item = &'a str>,
+    has_package_scripts: bool,
+) -> bool {
+    if !data.get("Priority").is_some_and(|priority| {
+        matches!(priority.as_str(), "optional" | "extra")
+    }) {
+        return false;
+    }
+    let section = data
+        .get("Section")
+        .map_or("", |value| value.rsplit('/').next().unwrap_or(""));
+    if section == "metapackages" {
+        return false;
+    }
+    let docs_package = section == "doc"
+        || name.ends_with("-doc")
+        || name == "manpages"
+        || name.starts_with("manpages-");
+    let standalone_tool = !has_package_scripts && matches!(section, "utils" | "text" | "vcs" | "games");
+    let mut has_payload = false;
+    let safe = paths.all(|path| {
+        if ["usr/share/doc/", "usr/share/man/", "usr/share/info/", "usr/share/doc-base/"]
+            .iter()
+            .any(|prefix| path.starts_with(prefix))
+        {
+            // Meta packages often have only these boilerplate files.
+            has_payload |= docs_package;
+            return true;
+        }
+        has_payload = true;
+        let development_file = path.starts_with("usr/include/")
+            || (path.starts_with("usr/lib/") && path.ends_with(".a"))
+            || ((path.starts_with("usr/lib/") || path.starts_with("usr/share/"))
+                && ((path.contains("/pkgconfig/") && path.ends_with(".pc"))
+                    || (path.contains("/cmake/") && path.ends_with(".cmake"))));
+        let translation = (path.starts_with("usr/share/locale/") && path.ends_with(".mo"))
+            || (path.starts_with("usr/lib/")
+                && path.contains("/extensions/langpack-")
+                && path.ends_with(".xpi"));
+        path.starts_with("usr/lib/debug/")
+            || (matches!(section, "devel" | "libdevel") && development_file)
+            || (section == "localization" && translation)
+            || (standalone_tool && path.strip_prefix("usr/bin/") == Some(name))
+    });
+    safe && has_payload
+}
+
 fn indexed_text(fs: &mut Squash, paths: &BTreeMap<String, Node>, path: &str) -> Option<String> {
     let node = paths.get(path)?;
     if matches!(node.kind, Kind::File { .. }) {
@@ -74,6 +135,7 @@ fn inventory(fs: &mut Squash, paths: &BTreeMap<String, Node>) -> Result<Inventor
         lists: BTreeMap::new(),
         protected: BTreeSet::new(),
         apps: BTreeSet::new(),
+        removable_system: BTreeSet::new(),
         providers: BTreeMap::new(),
     };
     for record in status.replace("\r\n", "\n").split("\n\n") {
@@ -164,7 +226,36 @@ fn inventory(fs: &mut Squash, paths: &BTreeMap<String, Node>) -> Result<Inventor
             break;
         }
     }
-    let _ = paths;
+    // System candidates must be safe to select independently, including in bulk.
+    let mut depended_on = BTreeSet::new();
+    for record in inv.records.values() {
+        for key in ["Depends", "Pre-Depends", "Recommends"] {
+            for name in dep_names(record.get(key).map(String::as_str).unwrap_or("")).into_iter().flatten() {
+                if let Some(providers) = inv.providers.get(&name) {
+                    depended_on.extend(providers.iter().map(String::as_str));
+                }
+            }
+        }
+    }
+    for (name, record) in &inv.records {
+        if inv.apps.contains(name) || inv.protected.contains(name) || depended_on.contains(name.as_str()) {
+            continue;
+        }
+        let payload = inv.lists[name]
+            .iter()
+            .filter(|path| paths.get(*path).is_some_and(|node| !matches!(node.kind, Kind::Dir { .. })))
+            .map(String::as_str);
+        let arch = record.get("Architecture").map(String::as_str).unwrap_or("");
+        let has_package_scripts = ["preinst", "postinst", "prerm", "postrm", "triggers"]
+            .iter()
+            .any(|suffix| {
+                paths.contains_key(&format!("var/lib/dpkg/info/{name}.{suffix}"))
+                    || paths.contains_key(&format!("var/lib/dpkg/info/{name}:{arch}.{suffix}"))
+            });
+        if is_optional_system_payload(name, record, payload, has_package_scripts) {
+            inv.removable_system.insert(name.clone());
+        }
+    }
     Ok(inv)
 }
 pub fn inspect_iso<F: Fn(&str)>(path: &Path, log: F) -> Result<Image> {
@@ -230,9 +321,7 @@ pub fn inspect_iso<F: Fn(&str)>(path: &Path, log: F) -> Result<Image> {
         packages.push(Package {
             name: name.clone(),
             version: data.get("Version").cloned().unwrap_or_default(),
-            protected_package: inv.protected.contains(name)
-                || (!inv.apps.contains(name)
-                    && !(name == "ai-assistant" && inv.apps.contains("nfs-ai"))),
+            protected_package: !inv.can_remove(name),
             group: if inv.apps.contains(name) {
                 name.clone()
             } else {
@@ -405,8 +494,7 @@ fn validate_removals(inv: &Inventory, remove: &BTreeSet<String>) -> Result<()> {
         if !inv.records.contains_key(name) {
             return Err(format!("Không tìm thấy gói: {name}"));
         }
-        let assistant_helper = name == "ai-assistant" && remove.contains("nfs-ai");
-        if inv.protected.contains(name) || (!inv.apps.contains(name) && !assistant_helper) {
+        if !inv.can_remove(name) {
             return Err(format!("Gói hệ thống được bảo vệ: {name}"));
         }
     }
@@ -766,6 +854,9 @@ pub fn build_iso<L: Fn(&str), P: Fn(i32, &str)>(
             remove.extend(NFS_AI_PACKAGES.into_iter().filter(|name| inv.records.contains_key(*name)).map(str::to_owned));
         }
         validate_removals(&inv, &remove)?;
+        if let Some(name) = plan.replaced_folders.keys().find(|name| remove.contains(*name)) {
+            return Err(format!("Gói {name} đang được chọn cả gỡ và thay thế."));
+        }
         let locales = language::selected_locales(&plan.locales, plan.default_locale.as_deref())?;
         let mut added = BTreeMap::new();
         let mut removed = BTreeSet::new();
@@ -1651,6 +1742,7 @@ mod tests {
                 .into_iter()
                 .map(str::to_owned)
                 .collect(),
+            removable_system: BTreeSet::new(),
             providers: [
                 ("helper".into(), ["helper".into()].into_iter().collect()),
                 (
@@ -1680,6 +1772,77 @@ mod tests {
         let mut inv = sample();
         inv.protected.insert("desktop-app".into());
         assert!(validate_removals(&inv, &["desktop-app".into()].into_iter().collect()).is_err());
+    }
+
+    #[test]
+    fn optional_system_payload_excludes_runtime_files() {
+        let optional_doc = fields("Priority: optional\nSection: doc");
+        assert!(is_optional_system_payload(
+            "tool-doc",
+            &optional_doc,
+            ["usr/share/doc/tool/manual.pdf"].into_iter(),
+            false,
+        ));
+        assert!(!is_optional_system_payload(
+            "tool-doc",
+            &optional_doc,
+            ["usr/share/doc/tool/manual.pdf", "usr/lib/systemd/system/tool.timer"].into_iter(),
+            false,
+        ));
+        let optional_dev = fields("Priority: extra\nSection: libdevel");
+        assert!(is_optional_system_payload(
+            "tool-dev",
+            &optional_dev,
+            ["usr/include/tool.h", "usr/lib/x86_64-linux-gnu/libtool.a"].into_iter(),
+            false,
+        ));
+        assert!(!is_optional_system_payload(
+            "tool-dev",
+            &optional_dev,
+            ["usr/lib/x86_64-linux-gnu/libtool.so.1"].into_iter(),
+            false,
+        ));
+        let standard_doc = fields("Priority: standard\nSection: doc");
+        assert!(!is_optional_system_payload(
+            "tool-doc",
+            &standard_doc,
+            ["usr/share/doc/tool/manual.pdf"].into_iter(),
+            false,
+        ));
+        let firmware_meta = fields("Priority: optional\nSection: non-free/metapackages");
+        assert!(!is_optional_system_payload(
+            "firmware-linux",
+            &firmware_meta,
+            ["usr/share/doc/firmware-linux/copyright"].into_iter(),
+            false,
+        ));
+        let optional_tool = fields("Priority: optional\nSection: utils");
+        assert!(is_optional_system_payload(
+            "tree",
+            &optional_tool,
+            ["usr/bin/tree", "usr/share/man/man1/tree.1.gz"].into_iter(),
+            false,
+        ));
+        assert!(!is_optional_system_payload(
+            "tree",
+            &optional_tool,
+            ["usr/bin/tree", "usr/share/man/man1/tree.1.gz"].into_iter(),
+            true,
+        ));
+    }
+
+    #[test]
+    fn validates_approved_system_removals_and_checks_dependents() {
+        let mut inv = sample();
+        inv.apps.remove("helper");
+        inv.removable_system.insert("helper".into());
+        let helper = ["helper".into()].into_iter().collect();
+        assert!(validate_removals(&inv, &helper).is_ok());
+        inv.records
+            .insert("desktop-app".into(), fields("Package: desktop-app\nDepends: helper"));
+        assert!(validate_removals(&inv, &helper).is_err());
+        inv.protected.insert("helper".into());
+        assert!(!inv.can_remove("helper"));
     }
     #[test]
     fn parses_arch_qualifiers_and_alternatives() {

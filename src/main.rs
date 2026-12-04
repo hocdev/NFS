@@ -685,7 +685,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 }
                             }
                             for replacement in &saved.replacements {
-                                if img
+                                if !removals.contains(&replacement.package)
+                                    && img
                                     .packages
                                     .iter()
                                     .any(|pkg| pkg.name == replacement.package)
@@ -1022,7 +1023,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let model = ui.get_packages();
                 let index = idx as usize;
                 if let Some(item) = model.row_data(index) {
-                    if !item.is_protected {
+                    if !item.is_protected && !item.is_replaced {
                         let pkgs = all_packages.lock().unwrap();
                         let mut removals = selected_removals.lock().unwrap();
                         set_package_removal(&mut removals, &pkgs, item.name.as_str(), checked);
@@ -1058,7 +1059,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let model = ui.get_packages();
                 let pkgs = all_packages.lock().unwrap();
                 let mut removals = selected_removals.lock().unwrap();
-                for item in model.iter().filter(|item| !item.is_protected) {
+                for item in model
+                    .iter()
+                    .filter(|item| !item.is_protected && (!checked || !item.is_replaced))
+                {
                     set_package_removal(&mut removals, &pkgs, item.name.as_str(), checked);
                 }
                 let reps = replaced_folders.lock().unwrap();

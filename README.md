@@ -72,6 +72,8 @@ Hỗ trợ gói DEB có TAR thường, gzip, XZ hoặc Zstandard. Build báo l�
 
 ## SquashFS và an toàn
 
+Tab **Gói hệ thống** hiển thị **Có thể gỡ** cho các gói tài liệu, bản dịch ứng dụng, ký hiệu gỡ lỗi, tệp phát triển phù hợp và một số tiện ích dòng lệnh độc lập. ISOLite giữ lại các gói được phần mềm khác cài sẵn yêu cầu hoặc khuyến nghị, bao gồm các lựa chọn thay thế khai báo trong dpkg. Khi tạo ISO, tool đọc lại tệp nguồn và kiểm tra danh sách gỡ một lần nữa.
+
 Đọc thông số từ superblock, giữ compressor, block size/log, flags, ID table, fragment count, phiên bản và timestamp gốc. Dữ liệu nén của tệp không đổi được tái sử dụng nguyên byte, bố trí lại và cập nhật offset khi đóng gói. Chỉ tệp mới/sửa và các bảng metadata được nén lại bằng XZ/LZMA2 tự triển khai. Giữ quyền, UID/GID, symlink, hard link và xattr; tái tạo bảng directory, inode, fragment và export. Gỡ ứng dụng bỏ dữ liệu nguyên block không còn được dùng; không xóa thư mục chia sẻ của gói còn lại. Các block fragment và ID của chúng được giữ để bảo toàn đuôi tệp dùng chung; dung lượng giảm có thể thấp hơn Installed-Size.
 
 “Giống gốc” nghĩa là giữ định dạng/thông số và metadata có ý nghĩa, **không phải cùng hash hoặc byte-for-byte**. Thuật toán chọn match của encoder có thể tạo tỷ lệ nén/kích thước khác mksquashfs gốc. ISO có thể cần mở rộng để chứa nội dung mới.

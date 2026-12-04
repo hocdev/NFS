@@ -1058,7 +1058,7 @@ export component MainWindow inherits Window {
 
                                 Text {
                                     width: 70px;
-                                    text: "Nhóm";
+                                    text: root.package_tab == 2 ? "Trạng thái" : "Nhóm";
                                     color: #94a3b8;
                                     font-weight: 600;
                                     font-size: 12px;
@@ -1158,8 +1158,10 @@ export component MainWindow inherits Window {
 
                                         Text {
                                             width: 70px;
-                                            text: item.group;
-                                            color: #38bdf8;
+                                            text: root.package_tab == 2
+                                                ? (item.is_protected ? "Bảo vệ" : "Có thể gỡ")
+                                                : item.group;
+                                            color: item.is_protected ? #94a3b8 : #38bdf8;
                                             font-size: 12px;
                                             vertical-alignment: center;
                                             overflow: elide;
@@ -1191,7 +1193,8 @@ export component MainWindow inherits Window {
                                                     animate border-color { duration: 150ms; easing: ease-out; }
 
                                                     replace_touch := TouchArea {
-                                                        mouse-cursor: pointer;
+                                                        enabled: !item.selected;
+                                                        mouse-cursor: self.enabled ? pointer : default;
                                                         clicked => { root.replace_package_clicked(item.name); }
                                                     }
 
