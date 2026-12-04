@@ -1485,17 +1485,43 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             else {
                 return;
             };
-            let result = Profile::from_plan(collect_plan(&ui, img))
-                .and_then(|profile| profile.save(&profile_path));
+            if ui.get_is_loading_iso() || ui.get_is_building() {
+                return;
+            }
+            let Some(destination) = dialog::FileDialog::new()
+                .set_title("Lưu cấu hình XML")
+                .add_filter("Cấu hình XML", &["xml"])
+                .set_file_name("isolite-profile.xml")
+                .save_file()
+            else {
+                return;
+            };
+            let result = Profile::from_plan(collect_plan(&ui, img)).and_then(|profile| {
+                profile.save(&destination)?;
+                Ok(profile)
+            });
             match result {
-                Ok(()) => report_profile(
-                    &ui,
-                    &format!("Đã lưu cấu hình XML: {}", profile_path.display()),
-                ),
+                Ok(profile) => {
+                    report_profile(
+                        &ui,
+                        &format!("Đã lưu cấu hình XML: {}", destination.display()),
+                    );
+                    if destination != profile_path {
+                        if let Err(err) = profile.save(&profile_path) {
+                            report_profile(
+                                &ui,
+                                &format!(
+                                    "Đã lưu XML tại {}. Không cập nhật được cấu hình tự nạp: {err}",
+                                    destination.display()
+                                ),
+                            );
+                        }
+                    }
+                }
                 Err(err) => {
                     let message = format!(
                         "Không lưu được cấu hình XML {}: {err}",
-                        profile_path.display()
+                        destination.display()
                     );
                     report_profile(&ui, &message);
                     dialog::alert_error("Lỗi lưu cấu hình XML", &message);

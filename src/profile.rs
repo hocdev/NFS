@@ -37,16 +37,39 @@ pub struct Replacement {
     pub folder: PathBuf,
 }
 
+fn profile_path(path: impl AsRef<Path>) -> io::Result<PathBuf> {
+    let absolute = path::absolute(path)?;
+    #[cfg(windows)]
+    if let (Some(path), Some(path::Component::Prefix(prefix))) =
+        (absolute.to_str(), absolute.components().next())
+    {
+        match prefix.kind() {
+            path::Prefix::VerbatimDisk(_) => {
+                if let Some(path) = path.strip_prefix(r"\\?\") {
+                    return Ok(path.into());
+                }
+            }
+            path::Prefix::VerbatimUNC(..) => {
+                if let Some(path) = path.strip_prefix(r"\\?\UNC\") {
+                    return Ok(format!(r"\\{path}").into());
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(absolute)
+}
+
 impl Profile {
     pub fn from_plan(plan: Plan) -> io::Result<Self> {
         Ok(Self {
-            iso: path::absolute(plan.image.path)?,
+            iso: profile_path(plan.image.path)?,
             release: plan.image.release,
             removals: plan.remove,
             debs: plan
                 .debs
                 .into_iter()
-                .map(path::absolute)
+                .map(profile_path)
                 .collect::<io::Result<_>>()?,
             replacements: plan
                 .replaced_folders
@@ -54,7 +77,7 @@ impl Profile {
                 .map(|(package, folder)| {
                     Ok(Replacement {
                         package,
-                        folder: path::absolute(folder)?,
+                        folder: profile_path(folder)?,
                     })
                 })
                 .collect::<io::Result<_>>()?,
@@ -63,12 +86,12 @@ impl Profile {
             language_debs: plan
                 .language_debs
                 .into_iter()
-                .map(path::absolute)
+                .map(profile_path)
                 .collect::<io::Result<_>>()?,
             clean_flatpak: plan.clean_flatpak,
             remove_updatepool_office: plan.remove_updatepool_office,
-            signing_key: plan.signing_key.map(path::absolute).transpose()?,
-            branding_dir: plan.branding_dir.map(path::absolute).transpose()?,
+            signing_key: plan.signing_key.map(profile_path).transpose()?,
+            branding_dir: plan.branding_dir.map(profile_path).transpose()?,
         })
     }
 
@@ -145,6 +168,11 @@ mod tests {
         saved.language_debs.clear();
         saved.signing_key = None;
         saved.branding_dir = None;
+        let second = dir.path().join("Cấu hình khác.xml");
+        saved.save(&second).unwrap();
+        assert_eq!(Profile::load(&second).unwrap().as_ref(), Some(&saved));
+        assert_eq!(Profile::load(&path).unwrap().unwrap().removals.len(), 2);
+
         saved.save(&path).unwrap();
         assert_eq!(Profile::load(&path).unwrap().as_ref(), Some(&saved));
 
@@ -152,6 +180,23 @@ mod tests {
         assert_eq!(
             Profile::load(&path).unwrap_err().kind(),
             io::ErrorKind::InvalidData
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn profile_paths_drop_windows_verbatim_prefixes() {
+        assert_eq!(
+            profile_path(r"\\?\C:\NFS\branding_edit").unwrap().as_os_str(),
+            r"C:\NFS\branding_edit",
+        );
+        assert_eq!(
+            profile_path(r"\\?\UNC\server\share\app.deb").unwrap().as_os_str(),
+            r"\\server\share\app.deb",
+        );
+        assert_eq!(
+            profile_path(r"C:\NFS\source.iso").unwrap().as_os_str(),
+            r"C:\NFS\source.iso",
         );
     }
 }
