@@ -2,7 +2,10 @@ use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 pub fn md5_file(path: &Path) -> Result<String, String> {
-    let mut input = File::open(path).map_err(|e| e.to_string())?;
+    md5(File::open(path).map_err(|e| e.to_string())?)
+}
+
+pub fn md5(mut input: impl Read) -> Result<String, String> {
     let mut state = [0x67452301u32, 0xefcdab89, 0x98badcfe, 0x10325476];
     let mut length = 0u64;
     let mut pending = Vec::new();

@@ -1,6 +1,6 @@
 # ISOLite 0.4 — Rust + Slint 1.18
 
-Giao diện dùng Slint **1.18.1** (`femtovg` + `winit`) với form bo góc mượt và hiệu ứng chuyển động. Ngoài Slint và cây phụ thuộc của Slint, toàn bộ backend vẫn chỉ dùng thư viện chuẩn Rust: đọc/ghi ISO9660, CRC32/CRC64, MD5, XZ/LZMA2 và SquashFS. Không gọi 7-Zip, xorriso, mksquashfs, WSL hoặc DLL nén ở máy Windows. Các công cụ độc lập chỉ được dùng trong quá trình phát triển để đối chiếu kết quả.
+Giao diện dùng Slint **1.18.1** (`femtovg` + `winit`) với form bo góc mượt và hiệu ứng chuyển động. Backend đọc và ghi các định dạng ảnh đĩa trực tiếp từ Rust: đọc/ghi ISO9660, CRC32/CRC64, MD5, XZ/LZMA2 và SquashFS. Phần tích hợp DEB dùng thư viện TAR, gzip, Zstandard và so sánh phiên bản Debian. Khi build ISO, ứng dụng không gọi 7-Zip, xorriso, mksquashfs hoặc WSL. Các công cụ độc lập chỉ được dùng trong quá trình phát triển để đối chiếu kết quả.
 
 Trình chỉnh sửa CachyOS Hello, callback, trình tải nguồn và backend phụ thuộc backhand/liblzma đã được loại bỏ. Slint vẫn có cây phụ thuộc của riêng nó; đây không phải dự án không có bất kỳ crate nào.
 
@@ -53,6 +53,12 @@ Dữ liệu LC_* đã biên dịch, bản dịch có sẵn và LANG/LANGUAGE đ�
 Đo cùng ISO: trước 6,20 s; sau tối ưu lần đầu 2,08 s; cache khoảng 0,01 s. Thời gian phụ thuộc ổ đĩa và máy. Widget dùng bảng màu tối, mục ngôn ngữ có lựa chọn rõ ràng thay cho ô nhập locale.
 
 `build.rs` ở gốc biên dịch bằng Rust chuẩn: sinh registry ngôn ngữ và chuyển icon ICO + manifest thành tài nguyên COFF, nhúng thẳng vào PE khi link, không cần winres/windres hay thư mục `build-support`.
+
+## Thêm gói Debian
+
+Gói được chọn ở mục thêm gói hoặc qua `--deb` được giải nén vào root SquashFS ngay khi build. ISOLite ghi quyền Linux, UID/GID, thời gian sửa, symlink, danh sách tệp của gói và trạng thái đã cài trong cơ sở dữ liệu dpkg. Không cần chạy trình cài gói khi khởi động.
+
+Hỗ trợ gói DEB có TAR thường, gzip, XZ hoặc Zstandard. Build báo lỗi khi thiếu phụ thuộc, có xung đột hoặc gói cần maintainer script, trigger hay loại tệp đặc biệt như hardlink và thiết bị. Gói mới phải dùng đường dẫn riêng, ngoại trừ thư mục có thể dùng chung. Nếu ISO nguồn từng được tạo bằng luồng cài lúc boot của ISOLite, các DEB đã lưu sẽ được thử tích hợp và cơ chế cũ được gỡ khỏi ảnh kết quả.
 
 ## SquashFS và an toàn
 

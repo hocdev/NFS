@@ -47,6 +47,20 @@ pub enum Kind {
     Link(String),
     Other,
 }
+pub enum OverlayKind {
+    File,
+    Directory,
+    Link(String),
+}
+
+pub struct OverlayEntry {
+    pub kind: OverlayKind,
+    pub mode: u16,
+    pub uid: u32,
+    pub gid: u32,
+    pub mtime: u32,
+}
+
 #[derive(Clone, Debug)]
 pub struct Entry {
     pub name: String,
@@ -463,13 +477,24 @@ impl Squash {
     }
     /// Preserve compressed file data, Linux metadata, hard links and xattrs.
     /// Rebuild canonical inode/directory/index tables using raw metadata blocks.
+    #[cfg(test)]
     pub fn overlay(
         &mut self,
         output: &Path,
         added: &BTreeMap<String, Vec<u8>>,
         removed: &BTreeSet<String>,
     ) -> Result<()> {
-        for path in added.keys().chain(removed.iter()) {
+        self.overlay_with_entries(output, added, removed, &BTreeMap::new())
+    }
+
+    pub fn overlay_with_entries(
+        &mut self,
+        output: &Path,
+        added: &BTreeMap<String, Vec<u8>>,
+        removed: &BTreeSet<String>,
+        entries: &BTreeMap<String, OverlayEntry>,
+    ) -> Result<()> {
+        for path in added.keys().chain(removed).chain(entries.keys()) {
             if path.is_empty()
                 || path
                     .split('/')
@@ -558,7 +583,9 @@ impl Squash {
         let root = paths.get("").ok_or("Missing root")?.clone();
         let mut next = u32le(&self.superblock, 4);
         let mut synthetic = u64::MAX;
-        for (path, data) in added {
+        let mut ids = self.ids()?;
+        let overlay_paths: BTreeSet<_> = added.keys().chain(entries.keys()).collect();
+        for path in overlay_paths {
             let mut prefix = String::new();
             let parts: Vec<_> = path.split('/').collect();
             for part in &parts[..parts.len() - 1] {
@@ -594,7 +621,13 @@ impl Squash {
                     );
                 }
             }
+            let entry = entries.get(path);
             let old = paths.get(path);
+            if entry.is_some_and(|entry| matches!(entry.kind, OverlayKind::Directory))
+                && old.is_some_and(|node| matches!(node.kind, Kind::Dir { .. }))
+            {
+                continue;
+            }
             if old.is_some_and(|n| matches!(n.kind, Kind::Dir { .. })) {
                 return Err(format!("Cannot replace directory with file: {path}"));
             }
@@ -609,6 +642,54 @@ impl Squash {
                 next += 1;
                 h[12..16].copy_from_slice(&next.to_le_bytes());
             }
+            if let Some(entry) = entry {
+                let uid = id_index(&mut ids, entry.uid)?;
+                let gid = id_index(&mut ids, entry.gid)?;
+                h[2..4].copy_from_slice(&entry.mode.to_le_bytes());
+                h[4..6].copy_from_slice(&uid.to_le_bytes());
+                h[6..8].copy_from_slice(&gid.to_le_bytes());
+                h[8..12].copy_from_slice(&entry.mtime.to_le_bytes());
+                let special = match &entry.kind {
+                    OverlayKind::Directory => {
+                        h[..2].copy_from_slice(&8u16.to_le_bytes());
+                        let mut raw = h.clone();
+                        raw.resize(40, 0);
+                        raw[36..40].fill(0xff);
+                        Some((
+                            raw,
+                            Kind::Dir {
+                                start: 0,
+                                offset: 0,
+                                size: 3,
+                                parent: 0,
+                            },
+                        ))
+                    }
+                    OverlayKind::Link(target) => {
+                        h[..2].copy_from_slice(&3u16.to_le_bytes());
+                        let mut raw = h.clone();
+                        put32(&mut raw, 1);
+                        put32(&mut raw, target.len() as u32);
+                        raw.extend_from_slice(target.as_bytes());
+                        Some((raw, Kind::Link(target.clone())))
+                    }
+                    OverlayKind::File => None,
+                };
+                if let Some((raw, kind)) = special {
+                    synthetic -= 1;
+                    paths.insert(
+                        path.clone(),
+                        Node {
+                            reference: synthetic,
+                            header: h,
+                            raw,
+                            kind,
+                        },
+                    );
+                    continue;
+                }
+            }
+            let data = added.get(path).ok_or("Missing overlay file data")?;
             h[..2].copy_from_slice(&9u16.to_le_bytes());
             let at = out.stream_position().map_err(|e| e.to_string())?;
             let mut blocks = Vec::new();
@@ -778,8 +859,8 @@ impl Squash {
         } else {
             u64::MAX
         };
-        let ids = u16le(&self.superblock, 26) as usize;
-        let id_index = self.copy_indexed(&mut out, u64le(&self.superblock, 48), ids * 4)?;
+        let ids_data: Vec<_> = ids.iter().flat_map(|id| id.to_le_bytes()).collect();
+        let id_index = write_indexed(&mut out, &ids_data)?;
         let old_xattr = u64le(&self.superblock, 56);
         let mut xattr_index = u64::MAX;
         if old_xattr != u64::MAX {
@@ -801,6 +882,7 @@ impl Squash {
         let used = out.stream_position().map_err(|e| e.to_string())?;
         let mut sb = self.superblock.clone();
         sb[4..8].copy_from_slice(&next.to_le_bytes());
+        sb[26..28].copy_from_slice(&(ids.len() as u16).to_le_bytes());
         sb[32..40].copy_from_slice(&refs[&root.reference].to_le_bytes());
         sb[40..48].copy_from_slice(&used.to_le_bytes());
         sb[48..56].copy_from_slice(&id_index.to_le_bytes());
@@ -832,13 +914,15 @@ impl Squash {
         }
         Ok(())
     }
-    fn copy_indexed(&mut self, out: &mut File, table: u64, length: usize) -> Result<u64> {
+    pub fn ids(&mut self) -> Result<Vec<u32>> {
+        let table = u64le(&self.superblock, 48);
+        let length = u16le(&self.superblock, 26) as usize * 4;
         let mut data = Vec::with_capacity(length);
         for p in (0..length).step_by(8192) {
             let ptr = self.at(table + (p / 8192 * 8) as u64, 8)?;
             data.extend_from_slice(&self.meta(u64le(&ptr, 0), 0, (length - p).min(8192))?);
         }
-        write_indexed(out, &data)
+        Ok(data.chunks_exact(4).map(|id| u32le(id, 0)).collect())
     }
 }
 struct MetaWriter {
@@ -886,6 +970,18 @@ impl MetaWriter {
         self.output
     }
 }
+fn id_index(ids: &mut Vec<u32>, id: u32) -> Result<u16> {
+    if let Some(index) = ids.iter().position(|&value| value == id) {
+        return Ok(index as u16);
+    }
+    if ids.len() == u16::MAX as usize {
+        return Err("SquashFS ID table is full".into());
+    }
+    let index = ids.len() as u16;
+    ids.push(id);
+    Ok(index)
+}
+
 fn write_indexed(out: &mut File, data: &[u8]) -> Result<u64> {
     let mut positions = Vec::new();
     for block in data.chunks(8192) {
@@ -1028,6 +1124,53 @@ mod tests {
             u32le(&result.find("b").unwrap().header, 12)
         );
         assert_eq!(u32le(&result.find("b").unwrap().raw, 40), 1);
+        drop(result);
+        drop(source);
+        std::fs::remove_file(input).unwrap();
+        std::fs::remove_file(output).unwrap();
+        std::fs::remove_dir(folder).unwrap();
+    }
+    #[test]
+    fn overlay_preserves_deb_file_directory_and_symlink_metadata() {
+        let folder =
+            std::env::temp_dir().join(format!("isolite-deb-squash-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let input = folder.join("in.sfs");
+        let output = folder.join("out.sfs");
+        std::fs::write(&input, fixture()).unwrap();
+        let mut source = Squash::open(&input, 0).unwrap();
+        let metadata = |kind, mode| OverlayEntry {
+            kind,
+            mode,
+            uid: 153,
+            gid: 154,
+            mtime: 42,
+        };
+        let entries = BTreeMap::from([
+            ("pkg".into(), metadata(OverlayKind::Directory, 0o750)),
+            ("pkg/app".into(), metadata(OverlayKind::File, 0o755)),
+            (
+                "pkg/link".into(),
+                metadata(OverlayKind::Link("app".into()), 0o777),
+            ),
+        ]);
+        let added = BTreeMap::from([("pkg/app".into(), b"payload".to_vec())]);
+        source
+            .overlay_with_entries(&output, &added, &BTreeSet::new(), &entries)
+            .unwrap();
+        let mut result = Squash::open(&output, 0).unwrap();
+        assert_eq!(result.ids().unwrap(), [0, 153, 154]);
+        assert_eq!(result.read("pkg/app").unwrap(), b"payload");
+        for (path, expected) in entries {
+            let node = result.find(&path).unwrap();
+            assert_eq!(u16le(&node.header, 2), expected.mode);
+            assert_eq!(u16le(&node.header, 4), 1);
+            assert_eq!(u16le(&node.header, 6), 2);
+            assert_eq!(u32le(&node.header, 8), 42);
+            if let OverlayKind::Link(expected) = expected.kind {
+                assert!(matches!(node.kind, Kind::Link(target) if target == expected));
+            }
+        }
         drop(result);
         drop(source);
         std::fs::remove_file(input).unwrap();

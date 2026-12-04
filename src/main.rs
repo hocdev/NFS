@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 mod checksum;
 mod dialog;
 mod engine;
+mod deb;
 mod initrd;
 mod iso;
 mod language;
@@ -448,10 +449,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         }
                     }
                     "--deb" => {
-                        if i + 1 < args.len() {
-                            plan.debs.push(PathBuf::from(&args[i + 1]));
-                            i += 1;
-                        }
+                        let value = args.get(i + 1).ok_or("Thiếu đường dẫn gói Debian (.deb)")?;
+                        plan.debs.push(PathBuf::from(value));
+                        i += 1;
                     }
                     "--sign-key" => {
                         let value = args.get(i + 1).ok_or("Thiếu đường dẫn tệp khóa RSA (.pem)")?;

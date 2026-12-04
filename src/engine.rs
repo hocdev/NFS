@@ -1,12 +1,12 @@
 use crate::iso::reader::{Extent, IsoReader};
 use crate::iso::writer::repack_iso;
-use crate::squash::native::{Kind, Node, Squash};
+use crate::squash::native::{Kind, Node, OverlayEntry, OverlayKind, Squash};
 use crate::types::{Image, IsoReplacement, Package, Plan};
-use crate::{checksum, language};
+use crate::{checksum, deb, language};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 type Result<T> = std::result::Result<T, String>;
 fn text(fs: &mut Squash, path: &str) -> Option<String> {
     String::from_utf8(fs.read(path).ok()?).ok()
@@ -430,19 +430,234 @@ fn validate_removals(inv: &Inventory, remove: &BTreeSet<String>) -> Result<()> {
     }
     Ok(())
 }
-fn stage_packages(
-    packages: impl Iterator<Item = PathBuf>,
+fn integrate_packages(
+    plan: &Plan,
+    squash: &mut Squash,
+    paths: &BTreeMap<String, Node>,
     added: &mut BTreeMap<String, Vec<u8>>,
-) -> Result<()> {
-    for (i, path) in packages.enumerate() {
-        let bytes = fs::read(&path).map_err(|e| e.to_string())?;
-        if !bytes.starts_with(b"!<arch>\n") || path.extension().is_none_or(|s| s != "deb") {
-            return Err(format!("Chỉ hỗ trợ gói Debian .deb: {}", path.display()));
-        }
-        added.insert(format!("usr/share/isolite/packages/{i:04}.deb"), bytes);
+    removed: &mut BTreeSet<String>,
+    entries: &mut BTreeMap<String, OverlayEntry>,
+) -> Result<BTreeMap<String, String>> {
+    let mut packages = Vec::new();
+    for path in &plan.debs {
+        let bytes = fs::read(path).map_err(|err| format!("{}: {err}", path.display()))?;
+        packages.push(deb::read(&bytes).map_err(|err| format!("{}: {err}", path.display()))?);
     }
-    Ok(())
+    let legacy_script = "usr/lib/isolite/setup-packages.sh";
+    let legacy_service = "etc/systemd/system/isolite-packages.service";
+    let legacy_payloads = "usr/share/isolite/packages";
+    if paths.contains_key(legacy_script) && paths.contains_key(legacy_service) {
+        for path in paths.keys().filter(|path| {
+            path.starts_with(&format!("{legacy_payloads}/")) && path.ends_with(".deb")
+        }) {
+            packages.push(deb::read(&squash.read(path)?).map_err(|err| format!("/{path}: {err}"))?);
+        }
+        removed.extend(
+            [
+                legacy_script,
+                legacy_service,
+                legacy_payloads,
+                "etc/systemd/system/multi-user.target.d/isolite-packages.conf",
+                "etc/systemd/system/multi-user.target.wants/isolite-packages.service",
+            ]
+            .into_iter()
+            .map(str::to_string),
+        );
+    }
+    let mut versions = BTreeMap::new();
+    if packages.is_empty() {
+        return Ok(versions);
+    }
+
+    let status_path = "var/lib/dpkg/status";
+    let status = if let Some(data) = added.get(status_path) {
+        String::from_utf8(data.clone()).map_err(|err| err.to_string())?
+    } else {
+        indexed_text(squash, paths, status_path).ok_or("Không đọc được dpkg status")?
+    };
+    let status = status.replace("\r\n", "\n");
+    let native = &plan.image.architecture;
+    let mut records: Vec<_> = status.split("\n\n").map(fields).collect();
+    let first_new = records.len();
+    for package in &packages {
+        let record = fields(&package.control);
+        let name = record
+            .get("Package")
+            .filter(|name| deb::valid_name(name))
+            .ok_or("Thiếu tên Package hợp lệ")?;
+        if plan.remove.contains(name) || records.iter().any(|r| r.get("Package") == Some(name)) {
+            return Err(format!(
+                "Gói {name} đã có trong dpkg hoặc đang được chọn gỡ"
+            ));
+        }
+        if !record
+            .get("Architecture")
+            .is_some_and(|arch| arch == "all" || arch == native)
+        {
+            return Err(format!(
+                "Kiến trúc gói {name} không tương thích với {native}"
+            ));
+        }
+        let version = record
+            .get("Version")
+            .ok_or_else(|| format!("Gói {name} thiếu Version"))?;
+        version
+            .parse::<debversion::Version>()
+            .map_err(|err| format!("{name}: {err}"))?;
+        versions.insert(name.clone(), version.clone());
+        records.push(record);
+    }
+
+    let mut providers = BTreeMap::<_, Vec<_>>::new();
+    for (index, record) in records.iter().enumerate() {
+        if index < first_new
+            && record
+                .get("Status")
+                .is_none_or(|s| s != "install ok installed")
+        {
+            continue;
+        }
+        let Some(name) = record.get("Package") else {
+            continue;
+        };
+        let version = record.get("Version").and_then(|v| v.parse().ok());
+        providers
+            .entry(name.as_str())
+            .or_default()
+            .push((index, version));
+        if let Some(provides) = record.get("Provides") {
+            for provision in provides.split(',') {
+                if let Ok((name, constraint)) = deb::relation(provision, native) {
+                    providers
+                        .entry(name)
+                        .or_default()
+                        .push((index, constraint.map(|(_, v)| v)));
+                }
+            }
+        }
+    }
+    for (index, record) in records.iter().enumerate() {
+        let is_new = index >= first_new;
+        if !is_new
+            && record
+                .get("Status")
+                .is_none_or(|s| s != "install ok installed")
+        {
+            continue;
+        }
+        for field in ["Pre-Depends", "Depends", "Conflicts", "Breaks"] {
+            let dependency = matches!(field, "Pre-Depends" | "Depends");
+            if dependency && !is_new {
+                continue;
+            }
+            let Some(value) = record.get(field) else {
+                continue;
+            };
+            for group in value.split(',') {
+                let mut matched = false;
+                for alternative in group.split('|') {
+                    let (name, constraint) = match deb::relation(alternative, native) {
+                        Ok(relation) => relation,
+                        Err(_) if !is_new => continue,
+                        Err(err) => return Err(err),
+                    };
+                    if let Some(candidates) = providers.get(name) {
+                        matched |= candidates.iter().any(|(provider, version)| {
+                            (dependency
+                                || (*provider != index && (is_new || *provider >= first_new)))
+                                && deb::matches_version(&constraint, version.as_ref())
+                        });
+                    }
+                }
+                if matched != dependency {
+                    return Err(format!("Gói {}: {field} {group}", record["Package"]));
+                }
+            }
+        }
+    }
+
+    let mut status = status.trim_end().to_string();
+    for (package, record) in packages.into_iter().zip(&records[first_new..]) {
+        let name = &record["Package"];
+        let key = if record
+            .get("Multi-Arch")
+            .is_some_and(|value| value == "same")
+        {
+            format!("{name}:{}", record["Architecture"])
+        } else {
+            name.clone()
+        };
+        let mut conffiles = String::new();
+        if let Some(raw) = package.info.get("conffiles") {
+            for line in std::str::from_utf8(raw)
+                .map_err(|err| err.to_string())?
+                .lines()
+            {
+                let path = line.trim();
+                if path.is_empty() {
+                    continue;
+                }
+                let Some((entry, contents)) = path
+                    .strip_prefix('/')
+                    .and_then(|path| package.entries.get(path))
+                else {
+                    return Err(format!("Tệp cấu hình không có trong gói {name}: {path}"));
+                };
+                if !matches!(entry.kind, OverlayKind::File) {
+                    return Err(format!(
+                        "Tệp cấu hình của {name} phải là tệp thường: {path}"
+                    ));
+                }
+                let hash = checksum::md5(contents.as_slice())?;
+                conffiles.push_str(&format!("\n {path} {hash}"));
+            }
+        }
+        let mut list = String::from("/.\n");
+        for (path, (entry, data)) in package.entries {
+            list.push_str(&format!("/{path}\n"));
+            if matches!(entry.kind, OverlayKind::Directory)
+                && (paths
+                    .get(&path)
+                    .is_some_and(|node| matches!(node.kind, Kind::Dir { .. }))
+                    || entries
+                        .get(&path)
+                        .is_some_and(|entry| matches!(entry.kind, OverlayKind::Directory)))
+                && !added.contains_key(&path)
+            {
+                continue;
+            }
+            if paths.contains_key(&path) || added.contains_key(&path) || entries.contains_key(&path)
+            {
+                return Err(format!("Gói {name} trùng đường dẫn /{path}"));
+            }
+            if matches!(entry.kind, OverlayKind::File) {
+                added.insert(path.clone(), data);
+            }
+            entries.insert(path, entry);
+        }
+        for (suffix, data) in package
+            .info
+            .into_iter()
+            .chain([("list".into(), list.into_bytes())])
+        {
+            let path = format!("var/lib/dpkg/info/{key}.{suffix}");
+            if paths.contains_key(&path) || added.insert(path.clone(), data).is_some() {
+                return Err(format!("Trùng metadata dpkg: /{path}"));
+            }
+        }
+        status.push_str("\n\n");
+        status.push_str(package.control.trim_end());
+        status.push_str("\nStatus: install ok installed");
+        if !conffiles.is_empty() {
+            status.push_str("\nConffiles:");
+            status.push_str(&conffiles);
+        }
+    }
+    status.push('\n');
+    added.insert(status_path.into(), status.into_bytes());
+    Ok(versions)
 }
+
 pub fn build_iso<L: Fn(&str), P: Fn(i32, &str)>(
     plan: &Plan,
     dest: &Path,
@@ -551,7 +766,9 @@ pub fn build_iso<L: Fn(&str), P: Fn(i32, &str)>(
         }
         for (name, folder) in &plan.replaced_folders {
             let matched = validate_package_replacement(&plan.image, name, folder)?;
-            log(&format!("Áp dụng tệp thay thế cho {name} ({matched} tệp khớp gốc)"));
+            log(&format!(
+                "Áp dụng tệp thay thế cho {name} ({matched} tệp khớp gốc)"
+            ));
             collect_overlay(folder, folder, &mut added)?;
         }
         let mut branding_iso_files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
@@ -591,7 +808,6 @@ pub fn build_iso<L: Fn(&str), P: Fn(i32, &str)>(
                 collect_overlay(&iso_sub, &iso_sub, &mut branding_iso_files)?;
             }
         }
-        stage_packages(plan.debs.iter().cloned(), &mut added)?;
         let abi = inv
             .records
             .get("libc6")
@@ -631,14 +847,6 @@ pub fn build_iso<L: Fn(&str), P: Fn(i32, &str)>(
             );
             log("Đã tích hợp trực tiếp dữ liệu locale/bản dịch vào root filesystem; không có bước cài ngôn ngữ lúc boot.");
         }
-        if !plan.debs.is_empty() {
-            added.insert("usr/lib/isolite/setup-packages.sh".into(),b"#!/bin/sh\nset -eu\nexport DEBIAN_FRONTEND=noninteractive\ndpkg -i /usr/share/isolite/packages/*.deb\n".to_vec());
-            added.insert("etc/systemd/system/isolite-packages.service".into(),b"[Unit]\nDescription=ISOLite optional packages\nAfter=local-fs.target\nBefore=display-manager.service\n[Service]\nType=oneshot\nExecStart=/bin/sh /usr/lib/isolite/setup-packages.sh\n".to_vec());
-            added.insert(
-                "etc/systemd/system/multi-user.target.d/isolite-packages.conf".into(),
-                b"[Unit]\nWants=isolite-packages.service\n".to_vec(),
-            );
-        }
         if let Some(locale) = &plan.default_locale {
             for path in ["etc/default/locale", "etc/locale.conf", "etc/environment"] {
                 let old = text(&mut squash, path).unwrap_or_default();
@@ -652,9 +860,13 @@ pub fn build_iso<L: Fn(&str), P: Fn(i32, &str)>(
                 language::live_config_locale(locale).into_bytes(),
             );
             let session_script = language::session_locale_script(locale).into_bytes();
-            added.insert("etc/profile.d/99-isolite-locale.sh".into(), session_script.clone());
+            added.insert(
+                "etc/profile.d/99-isolite-locale.sh".into(),
+                session_script.clone(),
+            );
             added.insert("etc/X11/Xsession.d/99isolite-locale".into(), session_script);
-            if let Some(hook) = indexed_text(&mut squash, &paths, "usr/lib/live/config/0050-locales")
+            if let Some(hook) =
+                indexed_text(&mut squash, &paths, "usr/lib/live/config/0050-locales")
             {
                 let target_line = "echo \"LANG=${_LOCALE}\" > /etc/default/locale";
                 if hook.contains(target_line) {
@@ -719,12 +931,33 @@ pub fn build_iso<L: Fn(&str), P: Fn(i32, &str)>(
                 plan.image.release
             ));
         }
+        let mut package_entries = BTreeMap::new();
+        let package_versions = integrate_packages(
+            plan,
+            &mut squash,
+            &paths,
+            &mut added,
+            &mut removed,
+            &mut package_entries,
+        )?;
+        for (name, version) in &package_versions {
+            log(&format!(
+                "Đã tích hợp gói {name} {version} vào root filesystem."
+            ));
+        }
         progress(20, "Đang đóng gói SquashFS với thông số gốc...");
         let root_new = stage.join("filesystem.squashfs");
-        squash.overlay(&root_new, &added, &removed)?;
+        squash.overlay_with_entries(&root_new, &added, &removed, &package_entries)?;
         progress(45, "Đang kiểm tra nội dung và metadata SquashFS...");
         let mut verified = Squash::open(&root_new, 0)?;
-        verify_squash(&paths, &mut verified, &source_super, &added, &removed)?;
+        verify_squash(
+            &paths,
+            &mut verified,
+            &source_super,
+            &added,
+            &removed,
+            &package_entries,
+        )?;
         verify_original_data(
             &mut squash,
             &mut verified,
@@ -849,16 +1082,19 @@ pub fn build_iso<L: Fn(&str), P: Fn(i32, &str)>(
         for suffix in ["filesystem.manifest", "filesystem.packages"] {
             let path = format!("{prefix}/{suffix}");
             if let Some(old) = source_iso.read_text(&path) {
-                let new = old
+                let mut new = old
                     .lines()
                     .filter(|line| {
-                        line.split_whitespace()
-                            .next()
-                            .is_none_or(|name| !plan.remove.contains(name))
+                        line.split_whitespace().next().is_none_or(|name| {
+                            !plan.remove.contains(name) && !package_versions.contains_key(name)
+                        })
                     })
                     .collect::<Vec<_>>()
                     .join("\n")
                     + "\n";
+                for (name, version) in &package_versions {
+                    new.push_str(&format!("{name} {version}\n"));
+                }
                 if new != old {
                     let local = stage.join(suffix);
                     fs::write(&local, new).map_err(|e| e.to_string())?;
@@ -897,8 +1133,10 @@ pub fn build_iso<L: Fn(&str), P: Fn(i32, &str)>(
                 checksum::md5_file(&replacement.local)?,
             );
         }
-        let removal_set: BTreeSet<String> =
-            iso_removals.iter().map(|s| s.to_ascii_lowercase()).collect();
+        let removal_set: BTreeSet<String> = iso_removals
+            .iter()
+            .map(|s| s.to_ascii_lowercase())
+            .collect();
         let mut md5sum_bytes: Option<Vec<u8>> = None;
         for (i, path) in ["/md5sum.txt", "/MD5SUMS"].iter().enumerate() {
             if let Some(old) = source_iso.read_text(path) {
@@ -971,7 +1209,9 @@ pub fn build_iso<L: Fn(&str), P: Fn(i32, &str)>(
                 verify_rsa_sig = true;
                 log("Đã ký lại /.md5sum.txt (RSA PKCS#1 v1.5 SHA-256) và cập nhật /.public_key.pem bằng khóa riêng của bạn.");
             } else {
-                log("Bỏ qua ký RSA vì ISO nguồn không có sẵn cặp /.md5sum.txt và /.public_key.pem.");
+                log(
+                    "Bỏ qua ký RSA vì ISO nguồn không có sẵn cặp /.md5sum.txt và /.public_key.pem.",
+                );
             }
         } else if source_iso.find("/.md5sum.txt").is_some() {
             log("Đã cập nhật /md5sum.txt và /MD5SUMS cho bộ cài. Chữ ký gốc /.md5sum.txt của nhà phát hành không thể ký lại nếu chưa chọn khóa RSA riêng; cần thử bộ cài trong VM.");
@@ -1044,8 +1284,9 @@ fn verify_squash(
     sb: &[u8],
     added: &BTreeMap<String, Vec<u8>>,
     removed: &BTreeSet<String>,
+    entries: &BTreeMap<String, OverlayEntry>,
 ) -> Result<()> {
-    if fs.superblock[12..32] != sb[12..32] {
+    if fs.superblock[12..26] != sb[12..26] || fs.superblock[28..32] != sb[28..32] {
         return Err("Thông số SquashFS gốc bị thay đổi".into());
     }
     let current = fs.paths()?;
@@ -1091,6 +1332,29 @@ fn verify_squash(
             return Err(format!(
                 "Quyền/UID/GID/mtime thay đổi ngoài kế hoạch: {path}"
             ));
+        }
+    }
+    if !entries.is_empty() {
+        let ids = fs.ids()?;
+        for (path, entry) in entries {
+            let node = current
+                .get(path)
+                .ok_or_else(|| format!("Thiếu đường dẫn gói: /{path}"))?;
+            let decode = |index| u16::from_le_bytes([node.header[index], node.header[index + 1]]);
+            let kind_matches = match (&entry.kind, &node.kind) {
+                (OverlayKind::Directory, Kind::Dir { .. })
+                | (OverlayKind::File, Kind::File { .. }) => true,
+                (OverlayKind::Link(expected), Kind::Link(actual)) => expected == actual,
+                _ => false,
+            };
+            if !kind_matches
+                || decode(2) != entry.mode
+                || ids.get(decode(4) as usize) != Some(&entry.uid)
+                || ids.get(decode(6) as usize) != Some(&entry.gid)
+                || node.header[8..12] != entry.mtime.to_le_bytes()
+            {
+                return Err(format!("Sai metadata đường dẫn gói: /{path}"));
+            }
         }
     }
     for (path, expected) in added {
@@ -1155,7 +1419,10 @@ fn verify_iso(
         let new = iso
             .find(path)
             .ok_or_else(|| format!("Mất tệp ISO: {path}"))?;
-        if let Some(replacement) = replacements.iter().find(|r| r.iso_path.eq_ignore_ascii_case(path)) {
+        if let Some(replacement) = replacements
+            .iter()
+            .find(|r| r.iso_path.eq_ignore_ascii_case(path))
+        {
             let mut expected = File::open(&replacement.local).map_err(|e| e.to_string())?;
             if expected.metadata().map_err(|e| e.to_string())?.len() != new.size {
                 return Err(format!("Sai kích thước tệp: {path}"));
@@ -1174,7 +1441,8 @@ fn verify_iso(
                 .find(path)
                 .ok_or_else(|| format!("Mất tệp chữ ký ISO: {path}"))?;
             let mut buf = vec![0u8; ext.size as usize];
-            b.seek(SeekFrom::Start(ext.offset)).map_err(|e| e.to_string())?;
+            b.seek(SeekFrom::Start(ext.offset))
+                .map_err(|e| e.to_string())?;
             b.read_exact(&mut buf).map_err(|e| e.to_string())?;
             Ok(buf)
         };
@@ -1202,7 +1470,11 @@ fn verify_original_data(
     let mut checked = BTreeSet::new();
     let mut fragments = BTreeSet::new();
     for (path, node) in original {
-        if added.contains_key(path) || removed.contains(path) {
+        if added.contains_key(path)
+            || removed
+                .iter()
+                .any(|p| path == p || path.starts_with(&format!("{p}/")))
+        {
             continue;
         }
         if let Kind::File {
@@ -1342,10 +1614,14 @@ mod tests {
             "/updatepool/custompackages/wps_office.deb".to_string(),
             "/updatepool/custompackages/foxit.deb".to_string(),
         ];
-        let removal_set: BTreeSet<String> = removals.iter().map(|s| s.to_ascii_lowercase()).collect();
+        let removal_set: BTreeSet<String> =
+            removals.iter().map(|s| s.to_ascii_lowercase()).collect();
         let mut new_lines = Vec::new();
         for line in md5_content.lines() {
-            let name = line[32..].trim_start().trim_start_matches('*').trim_start_matches("./");
+            let name = line[32..]
+                .trim_start()
+                .trim_start_matches('*')
+                .trim_start_matches("./");
             let full = format!("/{}", name.trim_start_matches('/'));
             if !removal_set.contains(&full.to_ascii_lowercase()) {
                 new_lines.push(line);
@@ -1373,7 +1649,9 @@ mod tests {
         let mut conf_found = false;
         for path in &paths {
             let lower = path.to_ascii_lowercase();
-            if lower.starts_with("/updatepool/") && (lower.contains("wps") || lower.contains("foxit")) {
+            if lower.starts_with("/updatepool/")
+                && (lower.contains("wps") || lower.contains("foxit"))
+            {
                 to_remove.push(path.clone());
             }
             if lower.ends_with("custompackages.conf") {
