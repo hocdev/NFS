@@ -56,7 +56,7 @@ Dữ liệu LC_* đã biên dịch, bản dịch có sẵn và LANG/LANGUAGE đ�
 
 ## Lưu các lựa chọn vào XML
 
-Sau khi chọn các mục cần gỡ, thêm hoặc sửa, bấm **Lưu XML** ở thanh bên rồi chọn tên và thư mục lưu. Bạn có thể lưu nhiều cấu hình thành các tệp riêng và mở từng tệp bằng **Nhập XML**. Khi lưu, ISOLite cũng cập nhật `.isolite-profile.xml` cạnh chương trình để tự nạp cấu hình gần nhất khi mở lại.
+Sau khi chọn các mục cần gỡ, thêm hoặc sửa, bấm **Lưu XML** ở thanh bên rồi chọn tên và thư mục lưu. Mỗi lần lưu tạo hoặc cập nhật đúng tệp XML đã chọn. Để mở lại một cấu hình, bấm **Nhập XML** và chọn tệp.
 
 Tệp lưu danh sách gói cần gỡ, đường dẫn gói DEB và thư mục thay thế, ngôn ngữ, tên bản phát hành, các tùy chọn dọn dẹp, thư mục branding và đường dẫn khóa ký nếu đã chọn. Các tệp nguồn vẫn cần nằm ở đường dẫn đã lưu. Nếu có mục bị thiếu hoặc ISO không hỗ trợ mục đã lưu, xem nhật ký trong ứng dụng. Việc tạo ISO mới vẫn bắt đầu từ nút **Tạo ISO**.
 

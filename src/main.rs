@@ -602,7 +602,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let sort_column = Arc::new(Mutex::new(0i32));
     let sort_ascending = Arc::new(Mutex::new(true));
-    let profile_path = std::env::current_exe()?.with_file_name(".isolite-profile.xml");
     // 1. Open ISO
     let open_iso = {
         let ui_weak = ui_handle.clone();
@@ -870,18 +869,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             report_profile(&ui, &message);
             dialog::alert_error("Lỗi nhập XML", &message);
         });
-    }
-
-    match Profile::load(&profile_path) {
-        Ok(Some(saved)) => open_iso(saved.iso.clone(), Some(saved)),
-        Ok(None) => {}
-        Err(err) => report_profile(
-            &main_window,
-            &format!(
-                "Không đọc được cấu hình XML {}: {err}",
-                profile_path.display()
-            ),
-        ),
     }
 
     // 2. Extract ISO
@@ -1496,28 +1483,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             else {
                 return;
             };
-            let result = Profile::from_plan(collect_plan(&ui, img)).and_then(|profile| {
-                profile.save(&destination)?;
-                Ok(profile)
-            });
+            let result = Profile::from_plan(collect_plan(&ui, img))
+                .and_then(|profile| profile.save(&destination));
             match result {
-                Ok(profile) => {
-                    report_profile(
-                        &ui,
-                        &format!("Đã lưu cấu hình XML: {}", destination.display()),
-                    );
-                    if destination != profile_path {
-                        if let Err(err) = profile.save(&profile_path) {
-                            report_profile(
-                                &ui,
-                                &format!(
-                                    "Đã lưu XML tại {}. Không cập nhật được cấu hình tự nạp: {err}",
-                                    destination.display()
-                                ),
-                            );
-                        }
-                    }
-                }
+                Ok(()) => report_profile(
+                    &ui,
+                    &format!("Đã lưu cấu hình XML: {}", destination.display()),
+                ),
                 Err(err) => {
                     let message = format!(
                         "Không lưu được cấu hình XML {}: {err}",
