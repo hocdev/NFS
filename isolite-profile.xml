@@ -1,13 +1,26 @@
-<?xml version="1.0" encoding="UTF-8"?>
+<?xml version='1.0' encoding='utf-8'?>
 <isolite-profile>
   <iso>C:\Users\Administrator\Desktop\NFS\NFSDesktop-5.0-G240-251209-amd64.iso</iso>
-  <release>VOS V1.0-G240</release>
+  <release>NFSChina Desktop OS V5.0-G240</release>
   <remove>ai-assistant</remove>
+  <remove>aisleriot</remove>
+  <remove>brasero</remove>
+  <remove>cdos-stacer</remove>
+  <remove>filezilla</remove>
+  <remove>gnome-mines</remove>
+  <remove>gnome-sudoku</remove>
+  <remove>iagno</remove>
+  <remove>mintstick</remove>
   <remove>nfs-ai</remove>
-  <add-locale>vi_VN.UTF-8</add-locale>
-  <default-locale>en_US.UTF-8</default-locale>
+  <remove>nfs-appstore</remove>
+  <remove>nfs-audio-recorder</remove>
+  <remove>nfs-camera</remove>
+  <remove>nfs-drawing</remove>
+  <remove>nfs-help</remove>
+  <remove>nfs-moboplayer</remove>
+  <remove>nfs-screen-recorder</remove>
+  <remove>simple-scan</remove>
   <clean-flatpak>false</clean-flatpak>
   <remove-updatepool-office>true</remove-updatepool-office>
   <signing-key>C:\Users\Administrator\Desktop\NFS\nfs-signing.pem</signing-key>
-  <branding-dir>C:\Users\Administrator\Desktop\NFS\branding_edit</branding-dir>
 </isolite-profile>
