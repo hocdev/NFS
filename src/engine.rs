@@ -1023,7 +1023,11 @@ pub fn build_iso<L: Fn(&str), P: Fn(i32, &str)>(
             }
         }
         for (i, (path, _)) in source_files.iter().enumerate() {
-            if path.ends_with(".cfg") {
+            if Path::new(path)
+                .extension()
+                .and_then(|extension| extension.to_str())
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("cfg"))
+            {
                 if let Some(old) = source_iso.read_text(path) {
                     let mut new = old.clone();
                     if let Some(locale) = &plan.default_locale {
