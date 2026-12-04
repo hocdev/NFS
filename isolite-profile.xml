@@ -4,22 +4,11 @@
   <release>VOS V1.0-G100</release>
   <remove>ai-assistant</remove>
   <remove>aisleriot</remove>
-  <remove>brasero</remove>
-  <remove>cdos-stacer</remove>
   <remove>filezilla</remove>
   <remove>gnome-mines</remove>
   <remove>gnome-sudoku</remove>
   <remove>iagno</remove>
-  <remove>mintstick</remove>
   <remove>nfs-ai</remove>
-  <remove>nfs-appstore</remove>
-  <remove>nfs-audio-recorder</remove>
-  <remove>nfs-camera</remove>
-  <remove>nfs-drawing</remove>
-  <remove>nfs-help</remove>
-  <remove>nfs-moboplayer</remove>
-  <remove>nfs-screen-recorder</remove>
-  <remove>simple-scan</remove>
   <add-locale>vi_VN.UTF-8</add-locale>
   <default-locale>en_US.UTF-8</default-locale>
   <clean-flatpak>false</clean-flatpak>
