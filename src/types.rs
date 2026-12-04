@@ -1,6 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
+pub const NFS_AI_PACKAGES: [&str; 2] = ["nfs-ai", "ai-assistant"];
+
 #[derive(Debug, Clone)]
 pub struct Package {
     pub name: String,

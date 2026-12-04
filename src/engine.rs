@@ -1,7 +1,7 @@
 use crate::iso::reader::{Extent, IsoReader};
 use crate::iso::writer::repack_iso;
 use crate::squash::native::{path_is_removed, Kind, Node, OverlayEntry, OverlayKind, Squash};
-use crate::types::{Image, IsoReplacement, Package, Plan};
+use crate::types::{Image, IsoReplacement, Package, Plan, NFS_AI_PACKAGES};
 use crate::{checksum, deb, language};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
@@ -230,7 +230,9 @@ pub fn inspect_iso<F: Fn(&str)>(path: &Path, log: F) -> Result<Image> {
         packages.push(Package {
             name: name.clone(),
             version: data.get("Version").cloned().unwrap_or_default(),
-            protected_package: inv.protected.contains(name) || !inv.apps.contains(name),
+            protected_package: inv.protected.contains(name)
+                || (!inv.apps.contains(name)
+                    && !(name == "ai-assistant" && inv.apps.contains("nfs-ai"))),
             group: if inv.apps.contains(name) {
                 name.clone()
             } else {
@@ -758,8 +760,10 @@ pub fn build_iso<L: Fn(&str), P: Fn(i32, &str)>(
         let paths = squash.paths()?;
         let inv = inventory(&mut squash, &paths)?;
         let mut remove = plan.remove.clone();
-        if remove.contains("nfs-ai") && inv.records.contains_key("ai-assistant") {
-            remove.insert("ai-assistant".into());
+        if NFS_AI_PACKAGES.iter().any(|name| remove.contains(*name))
+            && inv.apps.contains("nfs-ai")
+        {
+            remove.extend(NFS_AI_PACKAGES.into_iter().filter(|name| inv.records.contains_key(*name)).map(str::to_owned));
         }
         validate_removals(&inv, &remove)?;
         let locales = language::selected_locales(&plan.locales, plan.default_locale.as_deref())?;

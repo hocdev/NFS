@@ -285,8 +285,6 @@ export component MainWindow inherits Window {
     in-out property <bool> can_clean_flatpak: false;
     in-out property <string> flatpak_savings: "0 MB";
     in-out property <bool> remove_updatepool_office: true;
-    in property <bool> can_remove_nfs_ai: false;
-    in-out property <bool> remove_nfs_ai: false;
     in-out property <string> signing_key_text: "Không ký lại (giữ chữ ký gốc)";
     in-out property <bool> has_signing_key: false;
     in-out property <string> branding_dir_text: "Không dùng (giữ ảnh gốc)";
@@ -319,7 +317,6 @@ export component MainWindow inherits Window {
     callback extract_iso_clicked();
     callback build_iso_clicked();
     callback save_profile_clicked();
-    callback toggle_nfs_ai(bool);
     callback add_deb_clicked();
     callback remove_deb_clicked(int);
     callback clear_debs_clicked();
@@ -1747,28 +1744,6 @@ export component MainWindow inherits Window {
                                     }
                                 }
 
-                                HorizontalLayout {
-                                    spacing: 8px;
-                                    alignment: start;
-                                    VerticalLayout {
-                                        alignment: center;
-                                        AppCheckBox {
-                                            checked <=> root.remove_nfs_ai;
-                                            enabled: root.can_remove_nfs_ai && !root.is_loading_iso && !root.is_building;
-                                            checked_color: #2563eb;
-                                            unchecked_border: #94a3b8;
-                                            toggled(checked) => { root.toggle_nfs_ai(checked); }
-                                        }
-                                    }
-                                    Text {
-                                        text: root.iso_loaded && !root.can_remove_nfs_ai
-                                            ? "ISO không có trợ lý NFS AI có thể gỡ"
-                                            : "Gỡ hoàn toàn trợ lý NFS AI và thư viện đi kèm";
-                                        color: root.can_remove_nfs_ai ? #f1f5f9 : #64748b;
-                                        font-size: 13px;
-                                        vertical-alignment: center;
-                                    }
-                                }
                             }
                         }
 
@@ -1780,6 +1755,7 @@ export component MainWindow inherits Window {
                         spacing: 16px;
 
                         Rectangle {
+                            vertical-stretch: 0;
                             border-radius: 10px;
                             background: #1e293b;
                             border-width: 1px;

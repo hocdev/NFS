@@ -62,7 +62,7 @@ Tệp lưu danh sách gói cần gỡ, đường dẫn gói DEB và thư mục t
 
 ## Gỡ trợ lý NFS AI
 
-Trong **Tùy chọn → Dọn dẹp trong ISO**, tích **Gỡ hoàn toàn trợ lý NFS AI và thư viện đi kèm**. Có thể lưu lựa chọn này bằng **Lưu cấu hình XML**. Khi tạo ISO trong mục **Đóng gói**, ISOLite gỡ hai gói `nfs-ai` và `ai-assistant` cùng các tệp Python do bộ cài trợ lý cài đặt. Trên dòng lệnh, dùng `--remove nfs-ai`.
+Trong **Ứng dụng & Gói hệ thống**, đánh dấu gỡ `nfs-ai` ở tab **Ứng dụng bên thứ 3** hoặc `ai-assistant` ở tab **Gói hệ thống**. Hai gói được chọn và bỏ chọn cùng nhau. Khi tạo ISO, ISOLite gỡ cả hai cùng các tệp Python do bộ cài trợ lý cài đặt. Có thể lưu lựa chọn bằng **Lưu cấu hình XML**, hoặc dùng `--remove nfs-ai` trên dòng lệnh.
 
 ## Thêm gói Debian
 

@@ -27,7 +27,7 @@ mod xz;
 
 use engine::{build_iso, export_package_files, extract_iso, inspect_iso};
 use profile::Profile;
-use types::{Image, Package, Plan};
+use types::{Image, Package, Plan, NFS_AI_PACKAGES};
 
 #[cfg(target_os = "windows")]
 mod win32_icon {
@@ -209,6 +209,29 @@ fn format_kib(kib: Option<u64>) -> String {
     }
 }
 
+fn set_package_removal(
+    removals: &mut BTreeSet<String>,
+    packages: &[Package],
+    name: &str,
+    checked: bool,
+) {
+    if NFS_AI_PACKAGES.contains(&name) {
+        for companion in NFS_AI_PACKAGES {
+            if checked {
+                if packages.iter().any(|pkg| pkg.name == companion && !pkg.protected_package) {
+                    removals.insert(companion.into());
+                }
+            } else {
+                removals.remove(companion);
+            }
+        }
+    } else if checked {
+        removals.insert(name.into());
+    } else {
+        removals.remove(name);
+    }
+}
+
 fn apply_package_filter(
     ui: &MainWindow,
     all_packages: &[Package],
@@ -291,7 +314,6 @@ fn apply_package_filter(
 
     ui.set_packages(ModelRc::from(Rc::new(VecModel::from(items))));
     ui.set_selected_count(selected_removals.len() as i32);
-    ui.set_remove_nfs_ai(selected_removals.contains("nfs-ai"));
 }
 
 fn update_language_choices(ui: &MainWindow, img: &Image, selected: &BTreeSet<String>, query: &str) {
@@ -590,7 +612,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                     .iter()
                                     .any(|pkg| pkg.name == *package && !pkg.protected_package)
                                 {
-                                    removals.insert(package.clone());
+                                    set_package_removal(&mut removals, &img.packages, package, true);
                                 } else {
                                     skipped.push(format!("Gỡ gói: {package}"));
                                 }
@@ -633,9 +655,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 let has_flatpak = img.has_flatpak;
                                 ui.set_is_loading_iso(false);
                                 ui.set_iso_loaded(true);
-                                ui.set_can_remove_nfs_ai(img.packages.iter().any(|pkg| {
-                                    pkg.name == "nfs-ai" && !pkg.protected_package
-                                }));
                                 ui.set_iso_path_text(img.path.display().to_string().into());
                                 ui.set_iso_release_text(
                                     profile
@@ -957,17 +976,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let index = idx as usize;
                 if let Some(item) = model.row_data(index) {
                     if !item.is_protected {
-                        let pkg_name = item.name.to_string();
-                        {
-                            let mut removals = selected_removals.lock().unwrap();
-                            if checked {
-                                removals.insert(pkg_name);
-                            } else {
-                                removals.remove(&pkg_name);
-                            }
-                        }
                         let pkgs = all_packages.lock().unwrap();
-                        let removals = selected_removals.lock().unwrap();
+                        let mut removals = selected_removals.lock().unwrap();
+                        set_package_removal(&mut removals, &pkgs, item.name.as_str(), checked);
                         let reps = replaced_folders.lock().unwrap();
                         let sc = *sort_column.lock().unwrap();
                         let sa = *sort_ascending.lock().unwrap();
@@ -998,22 +1009,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         main_window.on_select_all_packages(move |checked| {
             if let Some(ui) = ui_weak.upgrade() {
                 let model = ui.get_packages();
-                {
-                    let mut removals = selected_removals.lock().unwrap();
-                    for i in 0..model.row_count() {
-                        if let Some(item) = model.row_data(i) {
-                            if !item.is_protected {
-                                if checked {
-                                    removals.insert(item.name.to_string());
-                                } else {
-                                    removals.remove(&item.name.to_string());
-                                }
-                            }
-                        }
-                    }
-                }
                 let pkgs = all_packages.lock().unwrap();
-                let removals = selected_removals.lock().unwrap();
+                let mut removals = selected_removals.lock().unwrap();
+                for item in model.iter().filter(|item| !item.is_protected) {
+                    set_package_removal(&mut removals, &pkgs, item.name.as_str(), checked);
+                }
                 let reps = replaced_folders.lock().unwrap();
                 let sc = *sort_column.lock().unwrap();
                 let sa = *sort_ascending.lock().unwrap();
@@ -1028,40 +1028,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     sa,
                 );
             }
-        });
-    }
-
-    {
-        let ui_weak = ui_handle.clone();
-        let all_packages = all_packages.clone();
-        let selected_removals = selected_removals.clone();
-        let replaced_folders = replaced_folders.clone();
-        let sort_column = sort_column.clone();
-        let sort_ascending = sort_ascending.clone();
-        main_window.on_toggle_nfs_ai(move |checked| {
-            let Some(ui) = ui_weak.upgrade() else {
-                return;
-            };
-            if !ui.get_can_remove_nfs_ai() || ui.get_is_loading_iso() || ui.get_is_building() {
-                return;
-            }
-            let pkgs = all_packages.lock().unwrap();
-            let mut removals = selected_removals.lock().unwrap();
-            if checked {
-                removals.insert("nfs-ai".into());
-            } else {
-                removals.remove("nfs-ai");
-            }
-            apply_package_filter(
-                &ui,
-                &pkgs,
-                &removals,
-                &replaced_folders.lock().unwrap(),
-                ui.get_package_tab(),
-                &ui.get_search_text(),
-                *sort_column.lock().unwrap(),
-                *sort_ascending.lock().unwrap(),
-            );
         });
     }
 
@@ -1623,7 +1589,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(test)]
 mod tests {
-    use super::suggested_iso_filename;
+    use super::{set_package_removal, suggested_iso_filename, Package, NFS_AI_PACKAGES};
+
+    #[test]
+    fn toggling_either_nfs_ai_package_toggles_both() {
+        let packages = NFS_AI_PACKAGES.map(|name| Package {
+            name: name.into(),
+            version: "1".into(),
+            protected_package: false,
+            installed_kib: None,
+            group: String::new(),
+        });
+        for name in NFS_AI_PACKAGES {
+            let mut selected = Default::default();
+            set_package_removal(&mut selected, &packages, name, true);
+            assert!(NFS_AI_PACKAGES.iter().all(|name| selected.contains(*name)));
+            set_package_removal(&mut selected, &packages, name, false);
+            assert!(selected.is_empty());
+        }
+    }
 
     #[test]
     fn suggested_iso_filename_uses_and_sanitizes_release_name() {
