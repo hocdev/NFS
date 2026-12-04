@@ -115,8 +115,14 @@ impl FileDialog {
     }
     #[cfg(windows)]
     pub fn pick_folder(self) -> Option<PathBuf> {
-        use std::os::windows::ffi::OsStringExt;
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
         let title: Vec<u16> = self.title.encode_utf16().chain([0]).collect();
+        let initial_folder = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(|dir| dir.to_path_buf()))
+            .or_else(|| std::env::current_dir().ok());
+        let initial_folder: Option<Vec<u16>> =
+            initial_folder.map(|dir| dir.as_os_str().encode_wide().chain([0]).collect());
         let mut display = [0u16; 260];
         let info = BrowseInfo {
             owner: self.owner,
@@ -124,8 +130,10 @@ impl FileDialog {
             display: display.as_mut_ptr(),
             title: title.as_ptr(),
             flags: 0x41,
-            callback: std::ptr::null(),
-            param: 0,
+            callback: Some(select_initial_folder),
+            param: initial_folder
+                .as_ref()
+                .map_or(0, |path| path.as_ptr() as isize),
             image: 0,
         };
         unsafe {
@@ -184,10 +192,27 @@ struct BrowseInfo {
     display: *mut u16,
     title: *const u16,
     flags: u32,
-    callback: *const std::ffi::c_void,
+    callback: Option<unsafe extern "system" fn(*mut std::ffi::c_void, u32, isize, isize) -> i32>,
     param: isize,
     image: i32,
 }
+
+#[cfg(windows)]
+unsafe extern "system" fn select_initial_folder(
+    hwnd: *mut std::ffi::c_void,
+    message: u32,
+    _data: isize,
+    initial_folder: isize,
+) -> i32 {
+    const BFFM_INITIALIZED: u32 = 1;
+    const BFFM_SETSELECTIONW: u32 = 0x0400 + 103;
+    if message == BFFM_INITIALIZED && initial_folder != 0 {
+        // TRUE identifies the argument as a path string instead of a PIDL.
+        unsafe { SendMessageW(hwnd, BFFM_SETSELECTIONW, 1, initial_folder) };
+    }
+    0
+}
+
 #[cfg(windows)]
 #[link(name = "comdlg32")]
 extern "system" {
@@ -209,6 +234,12 @@ extern "system" {
 #[cfg(windows)]
 #[link(name = "user32")]
 extern "system" {
+    fn SendMessageW(
+        hwnd: *mut std::ffi::c_void,
+        message: u32,
+        wparam: usize,
+        lparam: isize,
+    ) -> isize;
     fn MessageBoxW(
         hwnd: *mut std::ffi::c_void,
         text: *const u16,
