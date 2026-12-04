@@ -3,6 +3,14 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
 type Result<T> = std::result::Result<T, String>;
+
+pub fn path_is_removed(removed: &BTreeSet<String>, path: &str) -> bool {
+    removed.contains(path)
+        || path
+            .match_indices('/')
+            .any(|(separator, _)| removed.contains(&path[..separator]))
+}
+
 fn u16le(b: &[u8], p: usize) -> u16 {
     u16::from_le_bytes(b[p..p + 2].try_into().unwrap())
 }
@@ -504,11 +512,7 @@ impl Squash {
             }
         }
         let mut paths = self.paths()?;
-        paths.retain(|path, _| {
-            !removed
-                .iter()
-                .any(|p| path == p || path.starts_with(&format!("{p}/")))
-        });
+        paths.retain(|path, _| !path_is_removed(removed, path));
         let mut out = File::create(output).map_err(|e| e.to_string())?;
         let frag_count = u32le(&self.superblock, 16) as usize;
         let mut fragment_data = Vec::with_capacity(frag_count * 16);

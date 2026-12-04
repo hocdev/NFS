@@ -1,6 +1,6 @@
 use crate::iso::reader::{Extent, IsoReader};
 use crate::iso::writer::repack_iso;
-use crate::squash::native::{Kind, Node, OverlayEntry, OverlayKind, Squash};
+use crate::squash::native::{path_is_removed, Kind, Node, OverlayEntry, OverlayKind, Squash};
 use crate::types::{Image, IsoReplacement, Package, Plan};
 use crate::{checksum, deb, language};
 use std::collections::{BTreeMap, BTreeSet};
@@ -1409,10 +1409,7 @@ fn verify_squash(
     }
 
     for (path, old) in original {
-        let gone = removed
-            .iter()
-            .any(|p| path == p || path.starts_with(&format!("{p}/")));
-        if gone {
+        if path_is_removed(removed, path) {
             if current.contains_key(path) {
                 return Err(format!("Tệp chưa được gỡ: {path}"));
             }
@@ -1583,11 +1580,7 @@ fn verify_original_data(
     let mut checked = BTreeSet::new();
     let mut fragments = BTreeSet::new();
     for (path, node) in original {
-        if added.contains_key(path)
-            || removed
-                .iter()
-                .any(|p| path == p || path.starts_with(&format!("{p}/")))
-        {
+        if added.contains_key(path) || path_is_removed(removed, path) {
             continue;
         }
         if let Kind::File {
