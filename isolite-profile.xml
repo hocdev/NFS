@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<isolite-profile>
+  <iso>C:\Users\Administrator\Desktop\NFS\NFSDesktop-5.0-G240-251209-amd64.iso</iso>
+  <release>VOS V1.0-G100</release>
+  <remove>ai-assistant</remove>
+  <remove>nfs-ai</remove>
+  <add-locale>vi_VN.UTF-8</add-locale>
+  <default-locale>en_US.UTF-8</default-locale>
+  <clean-flatpak>false</clean-flatpak>
+  <remove-updatepool-office>true</remove-updatepool-office>
+  <signing-key>C:\Users\Administrator\Desktop\NFS\nfs-signing.pem</signing-key>
+  <branding-dir>C:\Users\Administrator\Desktop\NFS\branding_edit</branding-dir>
+</isolite-profile>
